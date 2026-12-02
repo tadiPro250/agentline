@@ -1,0 +1,13 @@
+// Your Apple developer settings for building AgentLine onto your iPhone (see ios/README.md).
+
+// Your Team ID: Xcode → Settings → Accounts → your Apple ID → Team. A free Apple ID works for calls while the
+// app is open; ringing while the app is closed needs a paid Apple Developer membership (push notifications).
+AGENTLINE_TEAM =
+
+// A bundle ID that's yours, e.g. com.yourname.agentline (it must be unique on Apple's side).
+AGENTLINE_BUNDLE_ID = io.github.tadipro250.agentline
+
+// Ring while the app is closed (paid membership only): uncomment this line, then set up the push key on your
+// computer with:  agentline iphone push <AuthKey.p8> --key-id … --team-id … --bundle-id …
+// AGENTLINE_ENTITLEMENTS = AgentLine.entitlements
+AGENTLINE_ENTITLEMENTS =

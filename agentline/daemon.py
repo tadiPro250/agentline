@@ -18,7 +18,7 @@ import sys
 import time
 import uuid
 
-from . import agents, appupdate, audio, config, proto, system
+from . import agents, appupdate, audio, config, proto, push, system
 
 ALLOWED_NETS = [ipaddress.ip_network(n) for n in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16")]
@@ -74,6 +74,7 @@ class Call:
         self.ended = asyncio.Event()
         self.end_reason = None
         self.rx = asyncio.Queue(maxsize=3000)
+        self.rx_bytes = 0                       # microphone audio received from the phone (for the log)
         self.listening = False
         self.done_talking = asyncio.Event()
         self.busy = False
@@ -89,6 +90,7 @@ class Daemon:
         self.cfg = config.load()
         self.cfg["log_dir"] = str(config.LOG_DIR)
         self.phone = None
+        self.phone_up = asyncio.Event()     # set while a phone is connected (an iPhone woken by a push waits on it)
         self.call = None
         self._warming = False
         self.samples = {}                       # voice name -> rendered preview (PCM bytes), for the app's voice picker
@@ -131,6 +133,7 @@ class Daemon:
             if self.phone:
                 self.phone.close()
             self.phone = conn
+            self.phone_up.set()
             log(f"phone connected: {device['name']} via {conn.via} ({peer})")
             await conn.send("J", self._welcome())
             await self.push_state()
@@ -146,6 +149,7 @@ class Daemon:
                 conn.close()
                 if self.phone is conn:
                     self.phone = None
+                    self.phone_up.clear()
                     log("phone disconnected")
                     if self.call:
                         self.end_call("phone disconnected")
@@ -193,6 +197,45 @@ class Daemon:
             return dev
         return None
 
+    def _save_push(self, dev_id, info):
+        devices = proto.read_json(config.DEVICES_FILE, {})
+        if dev_id in devices and devices[dev_id].get("push") != info:
+            devices[dev_id]["push"] = info
+            proto.write_json(config.DEVICES_FILE, devices)
+
+    def _iphones_to_wake(self):
+        """Paired iPhones that can be rung while their app is closed, most recently used first."""
+        if not push.configured(self.cfg):
+            return []
+        devs = [d for d in proto.read_json(config.DEVICES_FILE, {}).values()
+                if d.get("platform") == "ios" and (d.get("push") or {}).get("token")]
+        return sorted(devs, key=lambda d: d.get("paired_at", 0), reverse=True)
+
+    async def _wake_iphone(self, call):
+        """Ring a closed iPhone app with a VoIP push, then wait for it to connect back (it rings meanwhile)."""
+        devs = self._iphones_to_wake()
+        if not devs:
+            return False
+        sent = []
+        for d in devs:
+            try:
+                ok, why = await asyncio.to_thread(push.send, self.cfg, d["push"], {
+                    "call": call.id, "caller": call.caller, "subtitle": call.subtitle})
+            except OSError as e:
+                ok, why = False, f"couldn't reach Apple: {e}"
+            log(f"push to {d['name']}: {why}")
+            if ok:
+                sent.append(d)
+            elif why in ("BadDeviceToken", "Unregistered", "DeviceTokenNotForTopic"):
+                self._save_push(d["id"], None)                 # the app was deleted or reinstalled: forget it
+        if not sent:
+            return False
+        try:
+            await asyncio.wait_for(self.phone_up.wait(), self.cfg.get("push_wait", 25))
+            return True
+        except asyncio.TimeoutError:
+            return False
+
     async def _heartbeat(self, conn):
         """The computer pings, not the phone: packets arriving wake a dozing phone, its own timers don't.
         Also keeps campus/NAT firewalls from silently dropping an idle connection."""
@@ -213,6 +256,8 @@ class Daemon:
             kind, msg = await asyncio.wait_for(proto.read_frame(conn.reader), 90)
             call = self.call
             if kind == "A":
+                if call:
+                    call.rx_bytes += len(msg)
                 if call and call.state == "active" and call.listening:
                     try:
                         call.rx.put_nowait(msg)
@@ -234,6 +279,8 @@ class Daemon:
                 self.end_call("you hung up")
             elif t == "done" and call and call.id == msg.get("call"):
                 call.done_talking.set()
+            elif t == "push":                                  # the iPhone's VoIP push token changed
+                self._save_push(conn.device["id"], msg.get("push"))
             elif t == "dial":
                 asyncio.create_task(self.inbound_call(msg.get("intent")))
             elif t == "away":
@@ -274,7 +321,7 @@ class Daemon:
             "tasks": tasks.recent(20), "prs": prs.summary(self.cfg),
             "calls": list(reversed(calls)), "notes": notes.recent(),
             "voice": {"current": audio.best_voice(self.cfg["voice"]), "auto": not self.cfg["voice"],
-                      "options": audio.voices()[:40]},
+                      "options": audio.voices()[:40], "hint": audio.voice_hint()},
             "assistant": brain.available(self.cfg),
         })
 
@@ -315,13 +362,20 @@ class Daemon:
 
     # ================= calls =================
     async def ring(self, owner, subtitle="", caller=None):
-        if not self.phone:
-            raise PhoneError("Your phone isn't connected to the computer right now (app closed, off Wi-Fi, or asleep).")
         if self.call:
             raise PhoneError("The line is busy with another call. Try again in a minute.")
+        if not self.phone and not self._iphones_to_wake():
+            raise PhoneError("Your phone isn't connected to the computer right now (app closed, off Wi-Fi, or asleep).")
         call = Call("out", owner, subtitle)
         call.caller = (caller or agents.name(self.cfg))[:40]
         self.call = call
+        if not self.phone and not await self._wake_iphone(call):
+            if self.call is call:
+                self.call = None
+            raise PhoneError("Your iPhone didn't connect after the push (no internet, or Focus/Do Not Disturb). "
+                             "Open AgentLine on it once and try again.")
+        if call.ended.is_set():
+            raise PhoneError(f"The call ended ({call.end_reason}).")
         await self.phone.send("J", {"t": "ring", "call": call.id, "caller": call.caller,
                                     "subtitle": subtitle})
         try:
@@ -357,7 +411,7 @@ class Daemon:
         if self.phone:
             asyncio.create_task(self.phone.send("J", {"t": "ended", "call": call.id, "reason": reason}))
         self._log_call(call)
-        log(f"call {call.id} ended: {reason}")
+        log(f"call {call.id} ended: {reason} (heard {call.rx_bytes / 32000:.1f} s of phone audio)")
         asyncio.create_task(self.push_state())
 
     def _log_call(self, call):

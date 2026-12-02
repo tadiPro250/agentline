@@ -1,18 +1,20 @@
 # Setting up AgentLine (instructions for an AI agent)
 
 > **You are an AI coding agent** (Claude Code, Codex, Gemini CLI, Antigravity, or similar), and the user asked you
-> to set up AgentLine on their Mac. Follow these steps in order. Run the commands yourself. Stop and ask the
+> to set up AgentLine on their computer (macOS, Windows or Linux). Follow these steps in order. Run the commands yourself. Stop and ask the
 > user only where a step says **Ask**, or when something needs their hands (their phone, a sign-in, a password).
 > Keep the user informed in short messages: what you're doing and what's next.
 
-AgentLine is a private phone line between the user's Android phone and you, the agent on their Mac. When it's
+AgentLine is a private phone line between the user's phone (Android or iPhone) and you, the agent on their
+computer. When it's
 set up, you can phone the user (MCP tool `call_user`), and they can call you and ask for anything. The parts are:
 
-- **The daemon** (`agentline daemon`): runs at login and holds the line to the phone. It speaks with macOS
-  voices and listens with whisper.cpp, all on the Mac.
+- **The daemon** (`agentline daemon`): runs at login and holds the line to the phone. It speaks with the
+  computer's own voices and listens with whisper.cpp, all on the computer.
 - **The phone tools** (`agentline mcp`, an MCP server named `phone`) plus a **skill** that teaches the agent
   when and how to call.
-- **The Android app**: a prebuilt APK from the GitHub releases, or built from `android/`.
+- **The phone app**: for Android, a prebuilt APK from the GitHub releases (or built from `android/`); for
+  iPhone, built from `ios/` with Xcode on a Mac.
 - **Optionally, a route from other networks**: Tailscale, or the user's own relay server.
 
 ---
@@ -29,33 +31,61 @@ Work out which agent you are. You'll pass it to the installer as `--agent`:
 | Antigravity | `antigravity` | see step 4: Antigravity gets the phone tools, but a CLI agent has to answer calls |
 | Anything else with MCP | (none) | see "Other agents" at the end |
 
-If the user also uses other agents on this Mac, you can give them the phone tools too
+If the user also uses other agents on this computer, you can give them the phone tools too
 (for example `--agent claude,codex`).
 
 ## 1. Check the basics
 
+Work out the operating system first; the steps differ a little.
+
+**macOS** (13 or newer):
+
 ```sh
-sw_vers -productVersion        # macOS 13 or newer
+sw_vers -productVersion
 python3 --version              # 3.9 or newer
 brew --version                 # Homebrew (https://brew.sh) is needed for whisper.cpp
 git --version
 ```
 
-If Homebrew is missing, **ask** the user before installing it, because it needs their password. Then:
+If Homebrew is missing, **ask** the user before installing it, because it needs their password. Then
+`brew install whisper-cpp`.
+
+**Linux:**
 
 ```sh
-brew install whisper-cpp
+python3 --version              # 3.9 or newer
+git --version
+which espeak-ng avahi-publish-service
 ```
+
+If `espeak-ng` (the voice) or `avahi-publish-service` (so the phone finds the computer) is missing, **ask** before
+installing them, because it needs `sudo`: `sudo apt install espeak-ng avahi-utils` on Debian/Ubuntu (`dnf`,
+`pacman` and so on elsewhere). The installer downloads whisper.cpp itself.
+
+**Windows** (10 or 11), in PowerShell:
+
+```powershell
+py --version                   # 3.9 or newer (python.org or the Microsoft Store)
+git --version
+```
+
+The installer downloads whisper.cpp itself and uses the built-in Windows voices. On Windows, run AgentLine as
+`py $HOME\agentline\bin\agentline …` until `install` has put `agentline` on PATH (open a new terminal after).
 
 ## 2. Get the code
 
 ```sh
 git clone https://github.com/tadiPro250/agentline.git ~/agentline   # or: git -C ~/agentline pull
+# Windows: git clone https://github.com/tadiPro250/agentline.git $HOME\agentline
 ```
 
-## 3. Ask about networks
+## 3. Ask about the phone and networks
 
-**Ask** the user how their phone should reach this Mac when they're out. Show them this, and recommend Tailscale
+**Ask** whether their phone is an **Android** phone or an **iPhone**. For an iPhone, also ask whether they have a
+Mac with Xcode (needed to build the app) and a paid Apple Developer membership (needed for calls to ring while
+the app is closed; a free Apple ID works while the app is open).
+
+**Ask** the user how their phone should reach this computer when they're out. Show them this, and recommend Tailscale
 if they don't know:
 
 | Option | Cost | Setup | Works from |
@@ -74,8 +104,8 @@ Remember the answer for step 7.
 
 This command:
 
-- downloads the speech model (466 MB, once)
-- starts the daemon at login
+- downloads the speech model (466 MB, once), and whisper.cpp itself on Windows and Linux
+- starts the daemon at login (launchd on macOS, a systemd user service on Linux, a sign-in entry on Windows)
 - links `agentline` onto PATH
 - registers the `phone` MCP server and copies the skill into each agent's config:
 
@@ -90,7 +120,7 @@ If your own MCP or skills location differs from that table (agents move these be
 documentation. Then put the same entry where you actually read it:
 
 ```json
-{"mcpServers": {"phone": {"command": "<python3 path>", "args": ["<home>/agentline/bin/agentline", "mcp", "--as", "<YourName>"]}}}
+{"mcpServers": {"phone": {"command": "<python path>", "args": ["<home>/agentline/bin/agentline", "mcp", "--as", "<YourName>"]}}}
 ```
 
 Then copy `~/agentline/skills/agentline/` into your skills folder.
@@ -110,6 +140,20 @@ work, and that to call *in*, they need a CLI agent (Claude Code, Codex or Gemini
 
 ## 5. Put the app on the phone
 
+### iPhone
+
+The app is built from source with Xcode, on a Mac. If you're on that Mac, do it with the user: follow
+`ios/README.md` ("Build and install"). You can edit `ios/Signing.xcconfig` for them, but **ask** for their Team ID
+and the bundle ID they want. They need to connect the phone, turn on Developer Mode and trust the developer on
+the phone themselves. If you're on Windows or Linux, tell the user they need a Mac with Xcode for this one step,
+and point them at `ios/README.md`.
+
+If they have a paid membership, set up ringing while the app is closed after pairing (step 6): `ios/README.md`,
+"Ring while the app is closed". They download the `.p8` key; you run
+`agentline iphone push <file> --key-id … --team-id …` and then `agentline iphone` to check.
+
+### Android
+
 The simplest way: **ask** the user to open this link on their Android phone (Android 12 or newer):
 
 > https://github.com/tadiPro250/agentline/releases/latest/download/agentline.apk
@@ -119,8 +163,8 @@ They tap it, allow installing from the browser when Android asks, and install it
 If `adb devices` shows their phone, you can install it for them instead:
 
 ```sh
-curl -L -o /tmp/agentline.apk https://github.com/tadiPro250/agentline/releases/latest/download/agentline.apk
-adb install -r /tmp/agentline.apk
+curl -L -o agentline.apk https://github.com/tadiPro250/agentline/releases/latest/download/agentline.apk
+adb install -r agentline.apk
 ```
 
 (Building it yourself also works: `cd ~/agentline/android && ./gradlew assembleRelease`. This needs JDK 17+ and
@@ -128,15 +172,20 @@ the Android SDK.)
 
 ## 6. Pair
 
-The phone should be on the **same Wi-Fi as the Mac** for pairing. Run:
+The phone should be on the **same Wi-Fi as the computer** for pairing. Run:
 
 ```sh
 agentline pair
 ```
 
-Tell the user the 8-digit **code** and the **safety code**. In the app they tap their Mac (or type the address
-shown), enter the code, and check that the safety code matches. If the app can't find the Mac and the macOS
-firewall is on, `agentline install` printed a `socketfilterfw` command. **Ask** before running it (it uses `sudo`).
+Tell the user the 8-digit **code** and the **safety code**. In the app they tap their computer (or type the
+address shown), enter the code, and check that the safety code matches. On iPhone they must allow **Local
+Network** access when asked.
+
+If the app can't find or reach the computer, a firewall is the usual cause. `agentline install` printed the
+command for this computer's firewall (macOS `socketfilterfw`, Windows `netsh`, Linux `ufw`). **Ask** before running
+it, because it needs admin rights. On Windows, a "Windows Security" prompt for Python may appear instead: the user
+should allow **private** networks.
 
 ## 7. Set up the network they chose
 
@@ -144,10 +193,10 @@ firewall is on, `agentline install` printed a `socketfilterfw` command. **Ask** 
 
 **Tailscale:**
 
-1. **Ask** to install Tailscale on the Mac (`brew install --cask tailscale`, or the App Store), and have the user
-   sign in.
-2. Have the user install **Tailscale** from the Play Store on the phone and sign in to the **same account**.
-   Suggest turning on *Always-on VPN* for Tailscale in Android settings.
+1. **Ask** to install Tailscale on the computer (https://tailscale.com/download; on macOS
+   `brew install --cask tailscale`), and have the user sign in.
+2. Have the user install **Tailscale** on the phone (Play Store or App Store) and sign in to the **same
+   account**. On Android, suggest *Always-on VPN* for Tailscale; on iPhone, *VPN On Demand* in the Tailscale app.
 3. Run `agentline network`. It should list a Tailscale address. The phone picks the route up on its next
    connect: toggle the phone's Wi-Fi off, and the app's status pill should read "· Tailscale".
 
@@ -178,8 +227,9 @@ done. Tell the user:
 ## Later: updating
 
 If the user later asks you to update AgentLine, run `agentline update` (on 1.0.0, run `git -C ~/agentline pull`
-first). It pulls the code, refreshes the skill and phone tools in each agent, downloads the new phone app, and
-restarts the daemon. The phone then offers the app update on its Home screen. Restart agent sessions afterwards.
+first). It pulls the code, refreshes the skill and phone tools in each agent, downloads the new Android app, and
+restarts the daemon. An Android phone then offers the app update on its Home screen; an iPhone app is updated by
+running it from Xcode again. Restart agent sessions afterwards.
 
 ## Other agents
 
@@ -189,6 +239,8 @@ instructions. To have it answer calls too, add it as a `custom` preset (see `doc
 
 ## Don't
 
-- Don't open ports on the user's router. The relay and Tailscale exist so nothing on the Mac faces the internet.
-- Don't print or commit secrets: the relay secret and the files in `~/.agentline/` stay on the Mac.
+- Don't open ports on the user's router. The relay and Tailscale exist so nothing on the computer faces the
+  internet.
+- Don't print or commit secrets: the relay secret, the iPhone push key and the files in `~/.agentline/` stay on
+  the computer.
 - Don't skip the safety-code check when pairing.

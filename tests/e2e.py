@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from agentline import agents, audio, config, proto, tailnet  # noqa: E402
+from fake_apns import FakeAPNs  # noqa: E402
 from fake_phone import FakePhone  # noqa: E402
 
 # This Mac's real Tailscale address, if it has one: the tailnet scenario then dials it for real.
@@ -34,6 +35,8 @@ PORT = 7466
 RELAY_PORT = 7471
 RELAY_SECRET = "test-relay-secret-0123456789abcdef"
 RELEASES_PORT = 7472
+APNS_PORT = 7473
+APNS = {}               # the stand-in for Apple's push service, and the push key the computer signs with
 RELEASE = {}            # what the stand-in GitHub serves: path -> bytes
 PROCS = []
 BIN = ROOT / "bin" / "agentline"
@@ -136,9 +139,18 @@ def main():
     cfg["relay"] = {"host": "127.0.0.1", "port": RELAY_PORT, "secret": RELAY_SECRET}
     cfg["updates"] = {"check": False, "repo": "x/y", "api": f"http://127.0.0.1:{RELEASES_PORT}/releases/latest"}
     cfg["app_build_dir"] = str(TMP / "no-local-build")
+    from agentline import ecc
+    cert, key = ecc.self_signed("127.0.0.1")
+    (TMP / "apns-cert.pem").write_text(cert)
+    (TMP / "apns-key.pem").write_text(key)
+    APNS["push_key"] = ecc.self_signed("push")[1]
+    (TMP / "AuthKey_TESTKEY123.p8").write_text(APNS["push_key"])
+    cfg["iphone_push"] = {"key_id": "TESTKEY123", "team_id": "TEAM123456",
+                          "key_file": str(TMP / "AuthKey_TESTKEY123.p8")}
     config.save(cfg)
     env = dict(os.environ, PATH=f"{TMP / 'bin'}{os.pathsep}{os.environ['PATH']}",
-               PYTHONPATH=str(TMP / "bin"))      # the Windows .exe stand-ins import their tool_*.py from there
+               PYTHONPATH=str(TMP / "bin"),      # the Windows .exe stand-ins import their tool_*.py from there
+               AGENTLINE_APNS_HOST=f"127.0.0.1:{APNS_PORT}", AGENTLINE_APNS_CA=str(TMP / "apns-cert.pem"))
     relay = subprocess.Popen([sys.executable, str(ROOT / "relay" / "relay.py"), "--port", str(RELAY_PORT),
                               "--host", "127.0.0.1"], env=dict(env, RELAY_SECRET=RELAY_SECRET),
                              stdout=open(TMP / "relay.log", "w"), stderr=subprocess.STDOUT)
@@ -534,7 +546,7 @@ def publish(version, code, apk, sha=None):
 
 
 async def scenario_updates(ph):
-    print("\n[12] Updates: a new release reaches the Mac and, over the line, the phone app")
+    print("\n[12] Updates: a new release reaches the computer and, over the line, the phone app")
     import hashlib
     from agentline import __version__, updates
     serve_releases()
@@ -572,6 +584,68 @@ async def scenario_updates(ph):
     p.close()
 
 
+async def scenario_iphone_push(ph):
+    print("\n[13] iPhone with the app closed: the computer rings it through an Apple VoIP push")
+    import base64
+    from agentline import ecc
+    from agentline.line import PhoneError, one_shot
+    ph.close()
+    iphone = FakePhone("127.0.0.1", PORT)
+    iphone.platform = "ios"
+    iphone.push = {"token": "ab" * 32, "topic": "io.example.agentline.voip", "env": "sandbox"}
+    check("an iPhone pairs", (await iphone.pair(proto.api("pair")["code"])).get("t") == "paired")
+    await iphone.connect()
+    await asyncio.wait_for(iphone.welcome.wait(), 5)
+    dev = json.loads(config.DEVICES_FILE.read_text())[iphone.id]
+    check("the computer keeps the iPhone's platform and push token",
+          dev.get("platform") == "ios" and dev.get("push") == iphone.push, str(dev.get("push")))
+    check("an iPhone isn't offered the Android app, and learns the computer's OS",
+          iphone.welcome_msg.get("app") is None and bool(iphone.welcome_msg.get("os")))
+
+    async def offline():
+        iphone.close()
+        for _ in range(100):
+            if not proto.api("status")["phone_connected"]:
+                return
+            await asyncio.sleep(0.1)
+    await offline()                                  # iOS suspends the app: the line drops
+
+    call = asyncio.create_task(asyncio.to_thread(one_shot, "Did the push wake you up?", True, "push test"))
+    req = await asyncio.wait_for(APNS["server"].requests.get(), 15)
+    h, body = req["headers"], req["body"]
+    check("it's a VoIP push to the app's topic, sent right away",
+          h.get("apns-push-type") == "voip" and h.get("apns-topic") == iphone.push["topic"]
+          and h.get("apns-priority") == "10" and req["token"] == iphone.push["token"], str(h))
+    check("the push carries the call and who's calling", body.get("caller") == "Claude" and bool(body.get("call")))
+    jwt = h.get("authorization", " ").split()[-1].split(".")
+    unb64 = lambda x: base64.urlsafe_b64decode(x + "=" * (-len(x) % 4))      # noqa: E731
+    sig = unb64(jwt[2]) if len(jwt) == 3 else b""
+    pub = ecc.mul(ecc.private_key_from_pem(APNS["push_key"]))
+    check("signed with your key (ES256 token for your Key ID and Team ID)",
+          len(sig) == 64 and ecc.verify(pub, f"{jwt[0]}.{jwt[1]}".encode(),
+                                        (int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:], "big")))
+          and json.loads(unb64(jwt[0])).get("kid") == "TESTKEY123" and json.loads(unb64(jwt[1])).get("iss") == "TEAM123456")
+    woken = FakePhone("127.0.0.1", PORT, voice_lines=[voice("Yes, the push woke me up.")])
+    woken.id, woken.token, woken.fp, woken.platform, woken.push = (iphone.id, iphone.token, iphone.fp, "ios",
+                                                                   iphone.push)
+    await woken.connect()                            # iOS woke the app: it connects back while CallKit rings
+    reply = await call
+    check("the woken iPhone gets that same call and the conversation works",
+          bool(woken.rings) and woken.rings[0]["call"] == body.get("call") and "woke" in (reply or "").lower(),
+          str(reply))
+    iphone = woken
+    await offline()
+
+    APNS["server"].reasons[iphone.push["token"]] = "BadDeviceToken"      # e.g. the app was deleted
+    try:
+        await asyncio.to_thread(one_shot, "Are you there?", True, "dead token")
+        check("an unreachable iPhone fails the call", False)
+    except PhoneError as e:
+        check("an unreachable iPhone fails the call cleanly", "iPhone" in str(e), str(e))
+    check("a push token Apple rejects is forgotten",
+          not json.loads(config.DEVICES_FILE.read_text())[iphone.id].get("push"))
+
+
 def scenario_install_targets():
     print("\n[11] Install: phone tools + skill for Codex, Gemini CLI and Antigravity (throwaway home folder)")
     home = TMP / "home"
@@ -604,6 +678,8 @@ def scenario_install_targets():
 
 async def main():
     daemon, env = setup_env()
+    APNS["server"] = FakeAPNs(TMP / "apns-cert.pem", TMP / "apns-key.pem")
+    await APNS["server"].start(APNS_PORT)
     ph = None
     try:
         scenario_hook_detection()
@@ -611,7 +687,7 @@ async def main():
         ph = await scenario_pairing()
         for sc in (scenario_outgoing, scenario_decline, scenario_inbound, scenario_inbound_prs, scenario_fallback,
                    scenario_settings, scenario_relay, scenario_tailnet, scenario_other_agents,
-                   scenario_updates):
+                   scenario_updates, scenario_iphone_push):
             try:
                 await sc(ph)
             except Exception as e:

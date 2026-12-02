@@ -27,7 +27,7 @@ object Notifications {
     fun ensureChannels(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CH_LINE, "Connection", NotificationManager.IMPORTANCE_MIN).apply {
-            description = "Keeps the private line to your Mac open"; setShowBadge(false)
+            description = "Keeps the private line to your computer open"; setShowBadge(false)
         })
         nm.createNotificationChannel(NotificationChannel(CH_RING, "Incoming calls", NotificationManager.IMPORTANCE_HIGH).apply {
             description = "When your agent calls you"
@@ -61,9 +61,9 @@ object Notifications {
         Notification.Builder(ctx, CH_LINE)
             .setSmallIcon(R.drawable.ic_stat_line)
             .setContentTitle(when (conn) {
-                Conn.ONLINE -> "Line open to ${mac ?: "your Mac"}"
-                Conn.CONNECTING -> "Connecting to ${mac ?: "your Mac"}…"
-                Conn.OFFLINE -> "Mac not reachable, retrying"
+                Conn.ONLINE -> "Line open to ${mac ?: "your computer"}"
+                Conn.CONNECTING -> "Connecting to ${mac ?: "your computer"}…"
+                Conn.OFFLINE -> "Computer not reachable, retrying"
                 Conn.UNPAIRED -> "Not paired yet"
             })
             .setContentIntent(openApp(ctx)).setOngoing(true).setColor(ACCENT)

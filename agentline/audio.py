@@ -112,6 +112,21 @@ def engine():
     return _ENGINE["name"]
 
 
+def voice_hint():
+    """Where to get a more natural voice on this computer ("" when it already has one, e.g. Piper)."""
+    e = engine()
+    if e == "say":
+        return ("For a far more natural voice, download one on your Mac: System Settings → Accessibility → "
+                "Spoken Content → System Voice → Manage Voices… (any Siri, Premium or Enhanced English voice).")
+    if e == "sapi":
+        return ("More voices: on your PC, Settings → Time & language → Speech → Add voices. For a far more natural "
+                "voice, set up a Piper voice (AgentLine README → Voices).")
+    if e == "espeak":
+        return ("espeak-ng sounds robotic: for a natural voice, set up a Piper voice on your computer "
+                "(AgentLine README → Voices).")
+    return ""
+
+
 LOCALE_ORDER = ("en_US", "en_GB", "en_AU", "en_IE", "en_IN", "en_ZA")
 QUALITY_RANK = {"siri": 0, "premium": 1, "enhanced": 2, "standard": 3}
 # Novelty and 1980s-style voices: never what you want on a call.
@@ -395,7 +410,7 @@ class Whisper:
                                       "127.0.0.1", "--port", str(self.port), "-l", "en", "-nt"],
                                      stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                      env=whisper_env(self.cfg["whisper_server_bin"]), **system.no_window())
-        for _ in range(100):
+        for _ in range(300):                    # slow machines take a while to load the model
             try:
                 socket.create_connection(("127.0.0.1", self.port), timeout=0.2).close()
                 return

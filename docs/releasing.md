@@ -2,10 +2,10 @@
 
 Users get releases automatically:
 
-1. Within 12 hours, each user's Mac sees the new GitHub release.
-2. The Mac downloads the phone app from it, checks the SHA-256, and offers it over the line. An **Update** card
+1. Within 12 hours, each user's computer sees the new GitHub release.
+2. The computer downloads the phone app from it, checks the SHA-256, and offers it over the line. An **Update** card
    appears on the phone.
-3. The phone also gets a one-time "run `agentline update`" notice for the Mac side.
+3. The phone also gets a one-time "run `agentline update`" notice for the computer side.
 
 So a release has to be a **GitHub release** with two assets, `agentline.apk` and `agentline.json`, and the APK
 has to be **signed with the release key**. Otherwise installed apps can't update in place. The script does all
@@ -28,11 +28,11 @@ It checks that you're on a clean `main`, then:
 Try it first without publishing: `python3 scripts/release.py 1.2.0 --dry-run`.
 
 **Versioning:** use a patch release (1.1.1) for fixes and a minor release (1.2.0) for features. Bump the major
-version only if the wire protocol changes incompatibly. In that case the Mac and the phone must update together,
+version only if the wire protocol changes incompatibly. In that case the computer and the phone must update together,
 so say so in the notes.
 
-**Mac-only changes** (no app changes) still go through the script. The app's `versionCode` goes up anyway. That's
-harmless: phones get a quick identical update, and every Mac is told to run `agentline update`.
+**Computer-only changes** (no app changes) still go through the script. The app's `versionCode` goes up anyway. That's
+harmless: phones get a quick identical update, and every computer is told to run `agentline update`.
 
 ## The release key
 

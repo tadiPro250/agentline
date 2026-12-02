@@ -25,7 +25,7 @@ Runs on macOS, Windows and Linux; the phone app on Android or iPhone.
   agentline version              this computer's AgentLine version
   agentline uninstall            undo install (keeps ~/.agentline)
   agentline test                 end-to-end test with a simulated phone (no phone or network needed)
-  agentline iphone push <AuthKey.p8> --key-id ID --team-id ID --bundle-id ID [--sandbox] | off | test
+  agentline iphone [push <AuthKey.p8> --key-id ID --team-id ID | off]   ring the iPhone app while it's closed
                                  iPhone: ring even when the app is closed (Apple push; see ios/README.md)
   agentline daemon | mcp [--as Name] | hook stop|notify      (used by the service and your agents)
 """
@@ -111,6 +111,63 @@ def cmd_away(arg):
     return 0
 
 
+def cmd_iphone(args):
+    """iPhones only ring while the app is closed through an Apple VoIP push, sent with your own key."""
+    from . import push
+    sub = args[0] if args else "status"
+    if sub == "push":
+        opts = dict(zip(args[2::2], args[3::2])) if len(args) > 1 else {}
+        key, kid, team = (args[1] if len(args) > 1 else None), opts.get("--key-id"), opts.get("--team-id")
+        if not (key and kid and team):
+            print("usage: agentline iphone push <AuthKey_XXXX.p8> --key-id XXXX --team-id YOURTEAMID\n"
+                  "  Make the key at developer.apple.com → Certificates, IDs & Profiles → Keys → + → Apple Push "
+                  "Notifications service (APNs). The Key ID is in the file name; the Team ID is at the top right.")
+            return 2
+        from . import ecc
+        try:
+            text = Path(key).expanduser().read_text()
+            ecc.private_key_from_pem(text)
+        except (OSError, ValueError) as e:
+            print(f"couldn't read that key: {e}")
+            return 1
+        push.KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
+        push.KEY_FILE.write_text(text)
+        try:
+            os.chmod(push.KEY_FILE, 0o600)
+        except OSError:
+            pass
+        _edit_config(iphone_push={"key_id": kid.strip(), "team_id": team.strip()})
+        cfg = config.load()
+        # a made-up device token: Apple answers BadDeviceToken when the key and team are right
+        ok, why = push.send(cfg, {"token": "0" * 64, "topic": "agentline.check.voip", "env": "sandbox"}, {})
+        if why in ("InvalidProviderToken", "ExpiredProviderToken"):
+            print("Apple didn't accept that key: check the Key ID and Team ID (and that the key has APNs enabled).")
+            return 1
+        print(f"push key saved and checked with Apple ({why}). The iPhone app now rings even when it's closed.")
+        _restart_daemon()
+        return 0
+    if sub == "off":
+        _edit_config(iphone_push={})
+        try:
+            push.KEY_FILE.unlink()
+        except OSError:
+            pass
+        _restart_daemon()
+        print("iPhone push off: the iPhone app only rings while it's open")
+        return 0
+    cfg = config.load()
+    p = push.settings(cfg)
+    print("push key:", f"{p['key_id']} (team {p['team_id']})" if p else "not set up (agentline iphone push …)")
+    phones = [d for d in proto.read_json(config.DEVICES_FILE, {}).values() if d.get("platform") == "ios"]
+    for d in phones:
+        info = d.get("push") or {}
+        print(f"  {d['name']}: " + (f"can ring while closed ({info.get('env', 'production')}, {info.get('topic')})"
+                                    if info.get("token") else "rings only while the app is open (no push token)"))
+    if not phones:
+        print("  no iPhone paired yet")
+    return 0
+
+
 def cmd_call(text):
     from .line import PhoneError, one_shot
     print("ringing...", flush=True)
@@ -185,7 +242,9 @@ def cmd_voice(args):
             print(f" {mark} {v['name']:28} {v['locale']}  {v['quality']}")
         print(f"\nengine: {audio.engine()}")
         if not any(v["quality"] in ("siri", "premium") for v in audio.voices()):
-            print(_voice_hint())
+            hint = audio.voice_hint()
+            if hint:
+                print("\n" + hint)
         return 0
     if sub in ("set", "auto"):
         name = None if sub == "auto" else " ".join(args[1:])
@@ -207,16 +266,6 @@ def cmd_voice(args):
         return 0
     print(__doc__)
     return 2
-
-
-def _voice_hint():
-    if system.IS_MAC:
-        return ("\nFor a far more natural voice, download one: System Settings → Accessibility → Spoken Content →"
-                " System Voice → Manage Voices… (any Siri, Premium or Enhanced English voice).")
-    if system.IS_WIN:
-        return ("\nMore voices: Settings → Time & language → Speech → Add voices. For a far more natural voice,"
-                " use a Piper voice (README → Voices).")
-    return "\nespeak-ng sounds robotic: for a natural voice, use a Piper voice (README → Voices)."
 
 
 def cmd_saved(args):
@@ -977,7 +1026,7 @@ def main(argv=None):
         "tasks": lambda: cmd_tasks(argv), "jobs": lambda: cmd_tasks(argv), "prs": lambda: cmd_prs(arg),
         "voice": lambda: cmd_voice(argv), "saved": lambda: cmd_saved(argv), "notes": lambda: cmd_saved(argv),
         "install": lambda: cmd_install(argv), "uninstall": cmd_uninstall, "relay": lambda: cmd_relay(argv),
-        "network": lambda: cmd_network(argv), "agent": lambda: cmd_agent(argv), "doctor": lambda: cmd_doctor(argv),
+        "network": lambda: cmd_network(argv), "iphone": lambda: cmd_iphone(argv), "agent": lambda: cmd_agent(argv), "doctor": lambda: cmd_doctor(argv),
         "update": lambda: cmd_update(argv), "post-update": lambda: cmd_post_update(arg or "?"),
         "version": cmd_version, "--version": cmd_version,
         "test": lambda: subprocess.call([sys.executable, str(config.REPO / "tests" / "e2e.py")]),
