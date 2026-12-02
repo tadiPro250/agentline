@@ -584,7 +584,8 @@ class Daemon:
                     break
                 try:
                     req = json.loads(line)
-                    if self.api_token and not secrets.compare_digest(str(req.pop("token", "")), self.api_token):
+                    if self.api_token and not secrets.compare_digest(str(req.pop("token", "")).encode(),
+                                                                     self.api_token.encode()):
                         writer.write(b'{"ok": false, "error": "bad API token"}\n')
                         await writer.drain()
                         break
