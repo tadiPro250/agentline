@@ -175,6 +175,12 @@ done. Tell the user:
 - **Their results** land in the app's **Saved** tab.
 - **Restart open agent sessions** so they load the phone tools.
 
+## Later: updating
+
+If the user later asks you to update AgentLine, run `agentline update` (on 1.0.0, run `git -C ~/agentline pull`
+first). It pulls the code, refreshes the skill and phone tools in each agent, downloads the new phone app, and
+restarts the daemon. The phone then offers the app update on its Home screen. Restart agent sessions afterwards.
+
 ## Other agents
 
 Any agent that supports MCP over stdio can use the phone tools. Register `agentline mcp --as <Name>` as an MCP

@@ -20,6 +20,8 @@
   agentline prs [on | off | review]
                                  optional recipe: batch reviews of pull requests waiting on you (needs gh)
   agentline devices | unpair <id>
+  agentline update [--check]     update AgentLine: new code, skill and phone app (--check: just look)
+  agentline version              this Mac's AgentLine version
   agentline uninstall            undo install (keeps ~/.agentline)
   agentline test                 end-to-end test with a simulated phone (no phone or network needed)
   agentline daemon | mcp [--as Name] | hook stop|notify      (used by launchd and your agents)
@@ -582,12 +584,16 @@ def cmd_install(args=()):
     print("✓ daemon: starts at login (launchd", LABEL + ")")
     print("✓", _link_cli())
 
+    done = []
     for t in targets:
         try:
             for line in _register(t):
                 print(f"✓ {t}: {line}")
+            done.append(t)
         except (OSError, RuntimeError, ValueError) as e:
             print(f"✗ {t}: {e}")
+    known = config.load().get("installed_agents") or []
+    config.update(installed_agents=sorted(set(known) | set(done)))
     a = agents.settings(config.load())
     print(f"✓ who answers your calls: {a['name']} ({a['preset']}"
           + (f", {a['bin']})" if a["bin"] else ")")
@@ -626,6 +632,100 @@ def cmd_uninstall():
             pass
     print("removed the daemon, the phone tools from every agent, the skill and the hooks "
           "(pairings, saved results and the speech model stay in ~/.agentline)")
+    return 0
+
+
+def _registered_targets():
+    """Agents that have the phone MCP server registered right now."""
+    found = []
+    claude = agents.resolve_bin("claude")
+    if Path(claude).exists():
+        r = subprocess.run([claude, "mcp", "get", "phone"], capture_output=True, text=True)
+        if r.returncode == 0:
+            found.append("claude")
+    if _codex_config().exists() and "[mcp_servers.phone]" in _codex_config().read_text():
+        found.append("codex")
+
+    def has_phone(p):
+        try:
+            return p.exists() and "phone" in (json.loads(p.read_text() or "{}").get("mcpServers") or {})
+        except ValueError:
+            return False
+    if has_phone(Path.home() / ".gemini" / "settings.json"):
+        found.append("gemini")
+    if any(has_phone(p) for p in _antigravity_configs()):
+        found.append("antigravity")
+    return found
+
+
+# ---------------- updates ----------------
+def cmd_version():
+    from . import __version__
+    print(f"AgentLine {__version__}")
+    return 0
+
+
+def _check_updates_now():
+    """Ask the daemon (it also offers a new app to the phone); without a daemon, check here."""
+    from . import updates
+    try:
+        r = proto.api("check_updates")
+        if not r.get("ok"):
+            raise OSError(r.get("error"))
+        return r
+    except ConnectionError:
+        info, got = updates.run(config.load())
+        return {"latest": info["latest"], "current": info["current"], "mac_outdated": info["mac_outdated"],
+                "app_downloaded": got}
+
+
+def cmd_update(args):
+    from . import __version__
+    try:
+        r = _check_updates_now()
+    except (OSError, ValueError) as e:
+        print(f"couldn't check for updates: {e}")
+        return 1
+    print(f"this Mac: AgentLine {r['current']}   latest release: {r['latest'] or '?'}")
+    if "--check" in args:
+        print("an update is available: run  agentline update" if r["mac_outdated"] else "you're up to date")
+        return 0
+    if (config.REPO / ".git").exists():
+        print("pulling the new code…")
+        p = subprocess.run(["git", "-C", str(config.REPO), "pull", "--ff-only"], capture_output=True, text=True)
+        print("  " + (p.stdout.strip().splitlines() or [""])[-1])
+        if p.returncode != 0:
+            print("✗ git pull failed (local changes?):", p.stderr.strip()[-300:])
+            print(f"  fix it in {config.REPO}, then run  agentline update  again")
+            return 1
+    else:
+        print(f"{config.REPO} isn't a git checkout: download the latest release into it, then run  agentline update")
+    # finish with the *new* code
+    return subprocess.call([sys.executable, str(BIN), "post-update", __version__])
+
+
+def cmd_post_update(old):
+    from . import __version__, appupdate, updates
+    cfg = config.load()
+    print(f"✓ code: {old} → {__version__}" if old != __version__ else f"✓ code: {__version__}")
+    for t in cfg.get("installed_agents") or _registered_targets():
+        try:
+            _register(t)
+            print(f"✓ {t}: phone tools and skill refreshed")
+        except (OSError, RuntimeError, ValueError) as e:
+            print(f"✗ {t}: {e}")
+    if appupdate.local_build(cfg):
+        print("· phone app: you build it yourself; rebuild it to update  (cd android && ./gradlew assembleRelease)")
+    else:
+        try:
+            got = updates.fetch_app(updates.check(cfg))
+            print(f"✓ phone app {got} downloaded" if got else "✓ phone app: already the latest")
+        except (OSError, ValueError) as e:
+            print(f"✗ phone app: {e}")
+    _restart_daemon()
+    print("✓ daemon restarted")
+    print("\nThe app offers its update the next time the phone connects: tap Update on the Home screen.")
+    print("Restart open agent sessions so they load the refreshed skill.")
     return 0
 
 
@@ -684,6 +784,11 @@ def cmd_doctor(args):
         print(("✓ " if ok else "✗ ") + text + (f"\n    → {fix}" if fix and not ok else ""))
 
     print("AgentLine doctor\n")
+    from . import __version__, updates
+    st_u = updates.state()
+    behind = st_u.get("latest") and updates.vtuple(st_u["latest"]) > updates.vtuple(__version__)
+    line(not behind, f"AgentLine {__version__}" + (f" (latest {st_u['latest']})" if st_u.get("latest") else ""),
+         "agentline update")
     line(sys.version_info >= (3, 9), f"Python {sys.version.split()[0]}", "needs Python 3.9 or newer")
     wb = Path(cfg["whisper_bin"])
     line(wb.exists(), f"whisper.cpp: {wb}", "brew install whisper-cpp")
@@ -706,19 +811,7 @@ def cmd_doctor(args):
     if a["preset"] != "claude":
         line(bool(a.get("talk_cmd")) and bool(a.get("job_cmd")), "agent command templates set",
              f"set talk_cmd / research_cmd / job_cmd under \"agent\" in {config.CONFIG_FILE}")
-    registered = []
-    if shutil.which("claude") or Path(agents.resolve_bin("claude")).exists():
-        r = subprocess.run([agents.resolve_bin("claude"), "mcp", "get", "phone"], capture_output=True, text=True)
-        if r.returncode == 0:
-            registered.append("claude")
-    if _codex_config().exists() and "[mcp_servers.phone]" in _codex_config().read_text():
-        registered.append("codex")
-    gs = Path.home() / ".gemini" / "settings.json"
-    if gs.exists() and "phone" in (json.loads(gs.read_text() or "{}").get("mcpServers") or {}):
-        registered.append("gemini")
-    if any(p.exists() and "phone" in (json.loads(p.read_text() or "{}").get("mcpServers") or {})
-           for p in _antigravity_configs()):
-        registered.append("antigravity")
+    registered = _registered_targets()
     line(bool(registered), "phone tools (MCP) registered in: " + (", ".join(registered) or "none"),
          "agentline install --agent <claude|codex|gemini|antigravity>")
     ts = tailnet.address(max_age=0)
@@ -752,6 +845,8 @@ def main(argv=None):
         "voice": lambda: cmd_voice(argv), "saved": lambda: cmd_saved(argv), "notes": lambda: cmd_saved(argv),
         "install": lambda: cmd_install(argv), "uninstall": cmd_uninstall, "relay": lambda: cmd_relay(argv),
         "network": lambda: cmd_network(argv), "agent": lambda: cmd_agent(argv), "doctor": lambda: cmd_doctor(argv),
+        "update": lambda: cmd_update(argv), "post-update": lambda: cmd_post_update(arg or "?"),
+        "version": cmd_version, "--version": cmd_version,
         "test": lambda: subprocess.call([sys.executable, str(config.REPO / "tests" / "e2e.py")]),
     }
     if cmd in handlers:

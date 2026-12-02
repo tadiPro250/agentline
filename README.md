@@ -181,6 +181,29 @@ This installs a locked-down systemd service, generates a secret, and points the 
 - **Safety:** before anything that sends messages, posts, spends money or deletes things, the agent reads back
   what it'll do and waits for a clear yes. Jobs never push to main or deploy unless you ask.
 
+## Updating
+
+New versions come out as [GitHub releases](https://github.com/tadiPro250/agentline/releases). You don't need to
+watch for them:
+
+- **The Mac checks for you** twice a day. If a release has a newer phone app, the Mac downloads it and offers it
+  to your phone over the line. An **Update** card appears on the app's Home screen. Tap it, and Android asks you
+  to confirm. Nothing to download on the phone, no store.
+- **When the Mac's own code is behind**, the phone gets a one-time notice. Then, on the Mac:
+
+  ```sh
+  agentline update            # new code, refreshed skill and phone tools for each agent, app download, daemon restart
+  agentline update --check    # just see what's new
+  ```
+
+  Or ask your agent: *"update AgentLine"*.
+
+On **1.0.0**, which doesn't have `update` yet, run `git -C ~/agentline pull` once, then `agentline update`.
+
+Your settings, pairings and saved results stay as they are. If you build the app yourself, your own builds are
+what the Mac offers (a release APK is signed with a different key, and Android would refuse it as an update):
+`git pull`, then `cd android && ./gradlew assembleRelease`.
+
 ## Make it yours
 
 Everything an agent does on a call is plain prompts and small Python modules. That makes it easy to add your
@@ -201,6 +224,7 @@ agentline pair | devices | unpair    phones                         agentline ne
 agentline agent [set|name|test]      who answers your calls         agentline relay deploy|set|off
 agentline away on|off                agentline call "text"          agentline tasks [stop <id>]
 agentline saved [show <id>]          agentline voice [list|set|try] agentline prs on|off|review
+agentline update [--check]           agentline version
 ```
 
 Settings live in `~/.agentline/config.json`. More on presets and custom agents: [docs/agents.md](docs/agents.md).
@@ -213,7 +237,8 @@ Settings live in `~/.agentline/config.json`. More on presets and custom agents: 
 | **Speech** | Text-to-speech (macOS) and speech-to-text (whisper.cpp) run on the Mac, offline after the one model download. |
 | **Thinking** | What you say goes to your agent through your own login, exactly as if you typed it. |
 | **Pairing** | An 8-digit code HMAC-bound to the Mac's certificate fingerprint, so a man-in-the-middle can't relay it. The Mac stores only a hash of the phone's token. |
-| **App** | No analytics, no Google services, no accounts. About 2 MB. |
+| **App** | No analytics, no Google services, no accounts. About 2 MB. It talks only to your Mac, never to the internet. |
+| **Updates** | Twice a day the Mac asks GitHub for the latest release, one HTTPS request with nothing about you in it. Downloads are checked against the release's SHA-256, and Android only installs an update signed with the same key. Turn it off with `"updates": {"check": false}` in `~/.agentline/config.json`. |
 
 ## Project layout
 
@@ -224,14 +249,15 @@ agentline/   daemon.py (the line, calls) · agents.py (presets, any CLI) · brai
 skills/      agentline/SKILL.md, the skill each agent gets
 android/     Kotlin + Jetpack Compose app
 relay/       the optional blind relay
-docs/        ai-setup.md (setup for agents) · agents.md (presets, custom agents) · screenshots
+docs/        ai-setup.md (setup for agents) · agents.md (presets, custom agents) · releasing.md · screenshots
+scripts/     release.py (maintainers: publish a release)
 tests/       e2e.py: real daemon + simulated phone + stand-in agents (agentline test)
 ```
 
 The wire protocol is TLS over TCP. Frames are `kind(1) | length(4) | payload`: `J` carries JSON control
 messages, and `A` carries 16 kHz mono PCM in 20 ms chunks. See `agentline/proto.py`.
 
-`agentline test` runs 72 end-to-end checks with a simulated phone and stand-in Claude, Codex and Gemini CLIs.
+`agentline test` runs 80 end-to-end checks with a simulated phone and stand-in Claude, Codex and Gemini CLIs.
 It needs no phone, no network and no agent login.
 
 ## License

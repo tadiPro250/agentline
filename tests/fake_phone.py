@@ -20,6 +20,8 @@ class FakePhone:
         self.heard = bytearray()
         self.captions = []
         self.events = []
+        self.toasts = []
+        self.apk, self.apk_info, self.apk_done = b"", None, asyncio.Event()
         self.call = None
         self.mic = bytearray()
         self.ended = asyncio.Event()
@@ -88,8 +90,17 @@ class FakePhone:
                 if kind == "S":                       # a voice sample for the settings screen
                     self.samples.append(bytes(msg))
                     continue
+                if kind == "F":                       # a chunk of an app update
+                    self.apk += bytes(msg)
+                    continue
                 t = msg["t"]
                 self.events.append(t)
+                if t == "toast":
+                    self.toasts.append(msg.get("text", ""))
+                elif t == "apk_begin":
+                    self.apk, self.apk_info = b"", msg
+                elif t == "apk_end":
+                    self.apk_done.set()
                 if t == "ping":
                     await self.send({"t": "pong"})
                 elif t == "welcome":

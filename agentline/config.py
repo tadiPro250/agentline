@@ -53,6 +53,12 @@ DEFAULTS = {
     "project_roots": [str(_H / p) for p in ("projects", "Projects", "code", "Code", "src", "dev", "Developer",
                                             "repos", "git")] + [str(_H)],
     "projects": {},                     # extra {"name": "/path"}; git repos under project_roots are found automatically
+    "updates": {                        # new releases: see updates.py
+        "check": True,                  # ask GitHub twice a day for the latest release (False = never)
+        "repo": "tadiPro250/agentline", # where releases come from (change it if you run a fork)
+        "api": None,                    # override the releases URL (tests, mirrors)
+    },
+    "app_build_dir": None,              # where your own app builds land; None = android/app/build/outputs/apk/release
     "tailnet": True,                    # offer the Mac's Tailscale address to the phone when Tailscale is running
     "relay": {                          # your own relay (relay/relay.py) for calls from any network
         "host": None, "port": 443, "secret": None,

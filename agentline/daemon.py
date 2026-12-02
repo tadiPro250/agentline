@@ -580,6 +580,14 @@ class Daemon:
             if self.phone:
                 await self.phone.send("J", {"t": "saved", "id": note["id"], "title": note["title"]})
             return {"ok": True, "id": note["id"]}
+        if op == "check_updates":
+            try:
+                info, got = await self.check_updates()
+            except (OSError, ValueError) as e:
+                return {"ok": False, "error": f"couldn't check for updates: {e}"}
+            from . import appupdate
+            return {"ok": True, "latest": info["latest"], "current": info["current"],
+                    "mac_outdated": info["mac_outdated"], "app_downloaded": got, "offering": appupdate.latest()}
         if op == "state_changed":
             await self.push_state()
             return {"ok": True}
@@ -611,6 +619,32 @@ class Daemon:
                 log("background job error:", repr(e))
             tick += 1
             await asyncio.sleep(10 if tasks.headless_running() else 30)
+
+    async def check_updates(self):
+        """Ask GitHub for the latest release; fetch a newer phone app and offer it; tell the phone if the Mac is behind."""
+        from . import updates
+        info, got = await asyncio.to_thread(updates.run, self.cfg)
+        if got:
+            log(f"phone app {got} downloaded from the latest release; offering it to the phone")
+            if self.phone:
+                await self.phone.send("J", self._welcome())          # the app shows its update card
+                await self.phone.send("J", {"t": "toast", "text": f"AgentLine app {got} is ready to install"})
+        if updates.should_notify_mac(info):
+            log(f"AgentLine {info['latest']} is out (this Mac runs {info['current']}): run `agentline update`")
+            if self.phone:
+                await self.phone.send("J", {"t": "toast", "text": f"AgentLine {info['latest']} is out. "
+                                                                  "On your Mac, run: agentline update"})
+        return info, got
+
+    async def update_loop(self):
+        await asyncio.sleep(60)
+        while True:
+            if (self.cfg.get("updates") or {}).get("check", True):
+                try:
+                    await self.check_updates()
+                except Exception as e:                 # offline, rate-limited, GitHub down: try again later
+                    log("update check failed:", repr(e))
+            await asyncio.sleep(12 * 3600)
 
     async def _job_finished(self, t):
         """A headless job ended. Its agent normally phones you itself; make sure the result reaches the app anyway."""
@@ -653,6 +687,7 @@ class Daemon:
             loop.add_signal_handler(sig, stop.set)
         from . import relay_client
         jobs = [asyncio.create_task(self.watchdog()), asyncio.create_task(self.background_jobs()),
+                asyncio.create_task(self.update_loop()),
                 asyncio.create_task(relay_client.run(log))]
         await stop.wait()
         for j in jobs:

@@ -30,6 +30,8 @@ TAILNET_IP = REAL_TAILNET or "100.101.102.103"
 PORT = 7466
 RELAY_PORT = 7471
 RELAY_SECRET = "test-relay-secret-0123456789abcdef"
+RELEASES_PORT = 7472
+RELEASE = {}            # what the stand-in GitHub serves: path -> bytes
 PROCS = []
 BIN = ROOT / "bin" / "agentline"
 MODELS = Path(os.environ.get("AGENTLINE_MODELS", Path.home() / ".agentline" / "models"))
@@ -76,6 +78,8 @@ JSON
                project_roots=[str(TMP / "projects")], workspace=str(TMP / "workspace"))
     cfg["prs"] = dict(cfg["prs"], enabled=True, batch_min=10, batch_times=[], poll_minutes=60)
     cfg["relay"] = {"host": "127.0.0.1", "port": RELAY_PORT, "secret": RELAY_SECRET}
+    cfg["updates"] = {"check": False, "repo": "x/y", "api": f"http://127.0.0.1:{RELEASES_PORT}/releases/latest"}
+    cfg["app_build_dir"] = str(TMP / "no-local-build")
     config.save(cfg)
     env = dict(os.environ, PATH=f"{TMP / 'bin'}:{os.environ['PATH']}")
     relay = subprocess.Popen([sys.executable, str(ROOT / "relay" / "relay.py"), "--port", str(RELAY_PORT),
@@ -443,6 +447,74 @@ async def scenario_other_agents(ph):
     check("finished job: marked done", t["state"] == "done", t["state"])
 
 
+def serve_releases():
+    """A stand-in for GitHub's releases API and download URLs."""
+    import http.server
+    import threading
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = RELEASE.get(self.path)
+            self.send_response(200 if body is not None else 404)
+            self.end_headers()
+            self.wfile.write(body or b"")
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", RELEASES_PORT), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+
+def publish(version, code, apk, sha=None):
+    import hashlib
+    base = f"http://127.0.0.1:{RELEASES_PORT}"
+    RELEASE["/releases/latest"] = json.dumps({"tag_name": f"v{version}", "html_url": base, "assets": [
+        {"name": "agentline.apk", "browser_download_url": f"{base}/{version}/agentline.apk"},
+        {"name": "agentline.json", "browser_download_url": f"{base}/{version}/agentline.json"}]}).encode()
+    RELEASE[f"/{version}/agentline.apk"] = apk
+    RELEASE[f"/{version}/agentline.json"] = json.dumps({"versionCode": code, "versionName": version, "size": len(apk),
+                                                        "sha256": sha or hashlib.sha256(apk).hexdigest()}).encode()
+
+
+async def scenario_updates(ph):
+    print("\n[12] Updates: a new release reaches the Mac and, over the line, the phone app")
+    import hashlib
+    from agentline import __version__, updates
+    serve_releases()
+    p = FakePhone("127.0.0.1", PORT)
+    p.id, p.token, p.fp = ph.id, ph.token, ph.fp
+    await p.connect()
+    await asyncio.wait_for(p.welcome.wait(), 10)
+    check("no app update offered before a release", not p.welcome_msg.get("app"), str(p.welcome_msg.get("app")))
+
+    apk = b"PK-fake-apk-" + os.urandom(200_000)
+    publish("9.9.0", 99, apk)
+    p.welcome.clear()
+    r = proto.api("check_updates")
+    check("the Mac finds the new release and knows its own code is behind",
+          r.get("ok") and r["latest"] == "9.9.0" and r["current"] == __version__ and r["mac_outdated"], str(r))
+    check("it downloads the release's phone app and verifies it", r.get("app_downloaded") == "9.9.0"
+          and updates.APK.read_bytes() == apk)
+    await asyncio.wait_for(p.welcome.wait(), 10)
+    check("the phone is offered the new app right away", (p.welcome_msg.get("app") or {}).get("version") == 99
+          and p.welcome_msg["app"]["sha256"] == hashlib.sha256(apk).hexdigest(), str(p.welcome_msg.get("app")))
+    await asyncio.sleep(0.3)
+    check("the phone is told to update the Mac, once", sum("agentline update" in t for t in p.toasts) == 1, str(p.toasts))
+    await p.send({"t": "get_apk"})
+    await asyncio.wait_for(p.apk_done.wait(), 20)
+    check("the app downloads the update over the line, byte for byte", p.apk == apk and p.apk_info["version"] == 99)
+
+    r = proto.api("check_updates")
+    await asyncio.sleep(0.3)
+    check("checking again downloads nothing and doesn't nag", r.get("app_downloaded") is None
+          and sum("agentline update" in t for t in p.toasts) == 1, str(r))
+    publish("9.9.1", 100, b"tampered" * 1000, sha="0" * 64)
+    r = proto.api("check_updates")
+    check("a download that fails its checksum is refused and the good app stays",
+          not r.get("ok") and "checksum" in r.get("error", "") and updates.APK.read_bytes() == apk, str(r))
+    p.close()
+
+
 def scenario_install_targets():
     print("\n[11] Install: phone tools + skill for Codex, Gemini CLI and Antigravity (throwaway home folder)")
     home = TMP / "home"
@@ -481,7 +553,8 @@ async def main():
         scenario_install_targets()
         ph = await scenario_pairing()
         for sc in (scenario_outgoing, scenario_decline, scenario_inbound, scenario_inbound_prs, scenario_fallback,
-                   scenario_settings, scenario_relay, scenario_tailnet, scenario_other_agents):
+                   scenario_settings, scenario_relay, scenario_tailnet, scenario_other_agents,
+                   scenario_updates):
             try:
                 await sc(ph)
             except Exception as e:
