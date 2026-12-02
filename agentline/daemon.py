@@ -1,7 +1,9 @@
 """The line daemon: owns the connection to your phone and every call on it.
 
-  phone app  ══TLS (pinned cert)══►  daemon  ◄══unix socket══  MCP server / hooks / CLI
-                                      │ say (TTS) · whisper (STT) · your agent (agents.py) · jobs
+  phone app  ══TLS (pinned cert)══►  daemon  ◄══local API══  MCP server / hooks / CLI
+  (Android or iPhone)                 │ voices (TTS) · whisper (STT) · your agent (agents.py) · jobs
+
+Runs on macOS, Windows and Linux; system.py, service.py and mdns.py hold the differences.
 """
 import asyncio
 import ipaddress
@@ -16,7 +18,7 @@ import sys
 import time
 import uuid
 
-from . import agents, appupdate, audio, config, proto
+from . import agents, appupdate, audio, config, proto, system
 
 ALLOWED_NETS = [ipaddress.ip_network(n) for n in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16")]
@@ -28,6 +30,10 @@ def log(*a):
 
 class PhoneError(Exception):
     pass
+
+
+def _platform(msg):
+    return "ios" if str(msg.get("platform", "")).lower() in ("ios", "iphone", "ipados") else "android"
 
 
 class PhoneConn:
@@ -91,6 +97,9 @@ class Daemon:
         self.mdns = None
         self.clients = itertools.count(1)
         self.fp = None
+        self.api_token = None
+        self.stop = None
+        audio.configure(self.cfg)
 
     # ================= phone side =================
     async def handle_phone(self, reader, writer):
@@ -159,7 +168,7 @@ class Daemon:
         devices = proto.read_json(config.DEVICES_FILE, {})
         dev_id = msg.get("id") or uuid.uuid4().hex
         devices[dev_id] = {"id": dev_id, "name": msg.get("device", "phone")[:60],
-                           "token_hash": proto.token_hash(token), "paired_at": time.time()}
+                           "platform": _platform(msg), "token_hash": proto.token_hash(token), "paired_at": time.time()}
         proto.write_json(config.DEVICES_FILE, devices)
         from . import relay_client, tailnet
         writer.write(proto.encode("J", {"t": "paired", "token": token, "id": dev_id, "mac": self.cfg["name"],
@@ -171,23 +180,32 @@ class Daemon:
 
     def _auth(self, msg):
         import hmac
-        dev = proto.read_json(config.DEVICES_FILE, {}).get(msg.get("id", ""))
+        devices = proto.read_json(config.DEVICES_FILE, {})
+        dev = devices.get(msg.get("id", ""))
         if dev and hmac.compare_digest(dev["token_hash"], proto.token_hash(msg.get("token", ""))):
+            changed = False
+            if msg.get("platform") and dev.get("platform") != _platform(msg):
+                dev["platform"], changed = _platform(msg), True
+            if "push" in msg and dev.get("push") != msg.get("push"):       # iPhone: where to send incoming calls
+                dev["push"], changed = msg.get("push"), True
+            if changed:
+                proto.write_json(config.DEVICES_FILE, devices)
             return dev
         return None
 
     async def _heartbeat(self, conn):
-        """The Mac pings, not the phone: packets arriving wake a dozing phone, its own timers don't.
+        """The computer pings, not the phone: packets arriving wake a dozing phone, its own timers don't.
         Also keeps campus/NAT firewalls from silently dropping an idle connection."""
         while conn.alive:
             await asyncio.sleep(20)
             await conn.send("J", {"t": "ping"})
 
     def _welcome(self):
-        from . import relay_client, tailnet
+        from . import relay_client, system, tailnet
+        android = not self.phone or self.phone.device.get("platform", "android") == "android"
         return {"t": "welcome", "mac": self.cfg["name"], "agent": agents.name(self.cfg), "away": config.away(),
-                "v": proto.VERSION, "relay": relay_client.public_info(self.cfg),
-                "tailnet": tailnet.public_info(self.cfg), "app": appupdate.latest()}
+                "v": proto.VERSION, "relay": relay_client.public_info(self.cfg), "os": system.NAME,
+                "tailnet": tailnet.public_info(self.cfg), "app": appupdate.latest() if android else None}
 
     async def _phone_loop(self, conn):
         while True:
@@ -298,7 +316,7 @@ class Daemon:
     # ================= calls =================
     async def ring(self, owner, subtitle="", caller=None):
         if not self.phone:
-            raise PhoneError("Your phone isn't connected to the Mac right now (app closed, off Wi-Fi, or asleep).")
+            raise PhoneError("Your phone isn't connected to the computer right now (app closed, off Wi-Fi, or asleep).")
         if self.call:
             raise PhoneError("The line is busy with another call. Try again in a minute.")
         call = Call("out", owner, subtitle)
@@ -512,6 +530,10 @@ class Daemon:
                     break
                 try:
                     req = json.loads(line)
+                    if self.api_token and not secrets.compare_digest(str(req.pop("token", "")), self.api_token):
+                        writer.write(b'{"ok": false, "error": "bad API token"}\n')
+                        await writer.drain()
+                        break
                     resp = await self.api(client, req)
                 except PhoneError as e:
                     resp = {"ok": False, "error": str(e)}
@@ -591,6 +613,9 @@ class Daemon:
         if op == "state_changed":
             await self.push_state()
             return {"ok": True}
+        if op == "shutdown":                        # `agentline` restarting us; the service manager starts us again
+            asyncio.get_running_loop().call_later(0.2, self.stop.set)
+            return {"ok": True}
         raise PhoneError(f"unknown op {op!r}")
 
     # ================= housekeeping =================
@@ -621,7 +646,7 @@ class Daemon:
             await asyncio.sleep(10 if tasks.headless_running() else 30)
 
     async def check_updates(self):
-        """Ask GitHub for the latest release; fetch a newer phone app and offer it; tell the phone if the Mac is behind."""
+        """Ask GitHub for the latest release; fetch a newer phone app and offer it; tell the phone if the computer is behind."""
         from . import updates
         info, got = await asyncio.to_thread(updates.run, self.cfg)
         if got:
@@ -630,10 +655,10 @@ class Daemon:
                 await self.phone.send("J", self._welcome())          # the app shows its update card
                 await self.phone.send("J", {"t": "toast", "text": f"AgentLine app {got} is ready to install"})
         if updates.should_notify_mac(info):
-            log(f"AgentLine {info['latest']} is out (this Mac runs {info['current']}): run `agentline update`")
+            log(f"AgentLine {info['latest']} is out (this computer runs {info['current']}): run `agentline update`")
             if self.phone:
                 await self.phone.send("J", {"t": "toast", "text": f"AgentLine {info['latest']} is out. "
-                                                                  "On your Mac, run: agentline update"})
+                                                                  "On your computer, run: agentline update"})
         return info, got
 
     async def update_loop(self):
@@ -660,13 +685,14 @@ class Daemon:
         await self.push_state()
 
     def start_mdns(self):
+        from . import mdns
         try:
-            self.mdns = subprocess.Popen(
-                ["dns-sd", "-R", self.cfg["name"], proto.SERVICE_TYPE, "local", str(self.cfg["port"]),
-                 f"v={proto.VERSION}", f"fp={self.fp.hex()[:16]}"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
-        except OSError as e:
-            log("mDNS advertisement unavailable:", e)
+            self.mdns = mdns.advertise(self.cfg["name"], proto.SERVICE_TYPE, self.cfg["port"],
+                                       {"v": str(proto.VERSION), "fp": self.fp.hex()[:16]})
+        except Exception as e:
+            log("network discovery unavailable:", repr(e))
+        if not self.mdns:
+            log("network discovery off (the app can still pair by address; see README for avahi/zeroconf)")
 
     async def run(self):
         config.LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -676,15 +702,25 @@ class Daemon:
         log("speech-to-text:", "whisper-server" if self.whisper.proc else "whisper-cli",
             os.path.basename(self.cfg["whisper_model"]), "| voice:", audio.best_voice(self.cfg["voice"]))
         phone_srv = await asyncio.start_server(self.handle_phone, "0.0.0.0", self.cfg["port"], ssl=ctx)
-        proto.SOCK.unlink(missing_ok=True)
-        api_srv = await asyncio.start_unix_server(self.handle_api, path=str(proto.SOCK))
-        os.chmod(proto.SOCK, 0o600)
+        if proto.api_over_tcp():
+            self.api_token = secrets.token_urlsafe(32)
+            api_srv = await asyncio.start_server(self.handle_api, "127.0.0.1", 0)
+            port = api_srv.sockets[0].getsockname()[1]
+            proto.write_json(proto.API_FILE, {"port": port, "token": self.api_token, "pid": os.getpid()})
+        else:
+            proto.SOCK.unlink(missing_ok=True)
+            api_srv = await asyncio.start_unix_server(self.handle_api, path=str(proto.SOCK))
+            os.chmod(proto.SOCK, 0o600)
         self.start_mdns()
-        log(f"line daemon up: tls/{self.cfg['port']} as '{self.cfg['name']}', safety {proto.safety_words(self.fp)}")
-        stop = asyncio.Event()
+        log(f"line daemon up on {system.NAME}: tls/{self.cfg['port']} as '{self.cfg['name']}', "
+            f"safety {proto.safety_words(self.fp)}")
+        stop = self.stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(sig, stop.set)
+            try:
+                loop.add_signal_handler(sig, stop.set)
+            except (NotImplementedError, RuntimeError, ValueError):     # Windows: Ctrl+C / the "shutdown" op
+                pass
         from . import relay_client
         jobs = [asyncio.create_task(self.watchdog()), asyncio.create_task(self.background_jobs()),
                 asyncio.create_task(self.update_loop()),
@@ -693,13 +729,16 @@ class Daemon:
         for j in jobs:
             j.cancel()
         if self.call:
-            self.end_call("Mac line shutting down")
+            self.end_call("computer line shutting down")
         phone_srv.close()
         api_srv.close()
         if self.mdns:
-            self.mdns.terminate()
+            self.mdns.stop()
         self.whisper.stop()
-        proto.SOCK.unlink(missing_ok=True)
+        if proto.api_over_tcp():
+            proto.API_FILE.unlink(missing_ok=True)
+        else:
+            proto.SOCK.unlink(missing_ok=True)
 
 
 def main():

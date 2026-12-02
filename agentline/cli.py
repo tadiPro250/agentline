@@ -1,4 +1,5 @@
 """agentline: a private phone line between you and your AI coding agent. Local, private, free.
+Runs on macOS, Windows and Linux; the phone app on Android or iPhone.
 
   agentline install [--agent claude,codex,gemini,antigravity] [--talk <preset>] [--no-model]
                                  run the daemon at login, fetch the speech model, and give each agent the phone
@@ -7,7 +8,7 @@
   agentline doctor [--quick]     check everything, including one real test turn with your agent
   agentline pair                 show a pairing code for the phone app
   agentline status               is the daemon up, is the phone connected, away mode
-  agentline network              how the phone reaches this Mac (Wi-Fi, Tailscale, your relay)
+  agentline network              how the phone reaches this computer (Wi-Fi, Tailscale, your relay)
   agentline network tailscale on|off
   agentline relay deploy <user@host> [-i key] | set <host> <secret> [port] | off | status | secret
   agentline agent [set <preset> | name <Name> | test]
@@ -21,26 +22,25 @@
                                  optional recipe: batch reviews of pull requests waiting on you (needs gh)
   agentline devices | unpair <id>
   agentline update [--check]     update AgentLine: new code, skill and phone app (--check: just look)
-  agentline version              this Mac's AgentLine version
+  agentline version              this computer's AgentLine version
   agentline uninstall            undo install (keeps ~/.agentline)
   agentline test                 end-to-end test with a simulated phone (no phone or network needed)
-  agentline daemon | mcp [--as Name] | hook stop|notify      (used by launchd and your agents)
+  agentline iphone push <AuthKey.p8> --key-id ID --team-id ID --bundle-id ID [--sandbox] | off | test
+                                 iPhone: ring even when the app is closed (Apple push; see ios/README.md)
+  agentline daemon | mcp [--as Name] | hook stop|notify      (used by the service and your agents)
 """
 import json
 import os
-import plistlib
 import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
-from . import agents, config, proto
+from . import agents, config, proto, service, system
 
 BIN = config.REPO / "bin" / "agentline"
-LABEL = "io.github.agentline.daemon"
-LA_DIR = Path.home() / "Library" / "LaunchAgents"
-PLIST = LA_DIR / f"{LABEL}.plist"
 SETTINGS = Path.home() / ".claude" / "settings.json"
 HOOK_TAG = "agentline hook"
 MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin"
@@ -68,17 +68,12 @@ def cmd_status():
 
 
 def lan_ips():
-    out = []
-    for iface in ("en0", "en1"):
-        ip = subprocess.run(["ipconfig", "getifaddr", iface], capture_output=True, text=True).stdout.strip()
-        if ip:
-            out.append(ip)
-    return out
+    return system.lan_ips()
 
 
 def cmd_pair():
     r = _api("pair")
-    print("On the phone: open the app → Pair → pick this Mac (or type its address) → enter the code.\n")
+    print("On the phone: open the app → Pair → pick this computer (or type its address) → enter the code.\n")
     print(f"   Code         {r['code'][:4]} {r['code'][4:]}      (valid 5 minutes)")
     addrs = ", ".join(f"{ip}:{r['port']}" for ip in lan_ips()) or "?"
     print(f"   Address      {addrs}")
@@ -188,9 +183,9 @@ def cmd_voice(args):
         for v in audio.voices():
             mark = "→" if v["name"] == cur else " "
             print(f" {mark} {v['name']:28} {v['locale']}  {v['quality']}")
+        print(f"\nengine: {audio.engine()}")
         if not any(v["quality"] in ("siri", "premium") for v in audio.voices()):
-            print("\nFor a far more natural voice, download one: System Settings → Accessibility → Spoken Content →"
-                  " System Voice → Manage Voices… (any Siri, Premium or Enhanced English voice).")
+            print(_voice_hint())
         return 0
     if sub in ("set", "auto"):
         name = None if sub == "auto" else " ".join(args[1:])
@@ -203,12 +198,25 @@ def cmd_voice(args):
         return 0
     if sub == "try":
         text = " ".join(args[1:]) or f"Hey, it's {agents.name(cfg)}. I found three flights that fit. Want me to save them for you?"
-        v = audio.best_voice(cfg["voice"])
-        cmd = ["say"] + (["-v", v] if v else []) + (["-r", str(cfg["speech_rate"])] if cfg.get("speech_rate") else [])
-        subprocess.run(cmd + ["--", text])
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            wav = Path(td) / "try.wav"
+            audio.speak_to_wav(text, wav, cfg["voice"], cfg.get("speech_rate"), beep=False)
+            if not system.play_wav(wav):
+                print("no audio player found (install pulseaudio-utils or alsa-utils)")
         return 0
     print(__doc__)
     return 2
+
+
+def _voice_hint():
+    if system.IS_MAC:
+        return ("\nFor a far more natural voice, download one: System Settings → Accessibility → Spoken Content →"
+                " System Voice → Manage Voices… (any Siri, Premium or Enhanced English voice).")
+    if system.IS_WIN:
+        return ("\nMore voices: Settings → Time & language → Speech → Add voices. For a far more natural voice,"
+                " use a Piper voice (README → Voices).")
+    return "\nespeak-ng sounds robotic: for a natural voice, use a Piper voice (README → Voices)."
 
 
 def cmd_saved(args):
@@ -262,7 +270,7 @@ def cmd_relay(args):
 
 
 def cmd_network(args):
-    """How the phone reaches this Mac: every route ends in the same pinned TLS, the app tries them in order."""
+    """How the phone reaches this computer: every route ends in the same pinned TLS, the app tries them in order."""
     from . import relay_client, tailnet
     if args[:1] == ["tailscale"] and args[1:2] in (["on"], ["off"]):
         config.update(tailnet=args[1] == "on")
@@ -277,14 +285,14 @@ def cmd_network(args):
     except ConnectionError:
         st = {}
     ts = tailnet.address(max_age=0)
-    print("How your phone reaches this Mac (the app tries these in order):\n")
+    print("How your phone reaches this computer (the app tries these in order):\n")
     print(f"  1. Same Wi-Fi     always on      {', '.join(lan_ips()) or 'no Wi-Fi address right now'}")
     if not cfg.get("tailnet", True):
         print("  2. Tailscale      off            (agentline network tailscale on)")
     elif ts:
         print(f"  2. Tailscale      on             {ts}  (keep Tailscale connected on the phone)")
     else:
-        print("  2. Tailscale      not running    free, no server: install Tailscale on this Mac and the phone")
+        print("  2. Tailscale      not running    free, no server: install Tailscale on this computer and the phone")
     r = cfg["relay"]
     if relay_client.configured(cfg):
         print(f"  3. Your relay     {st.get('relay', '?'):14} {r['host']}:{r['port']}")
@@ -294,12 +302,12 @@ def cmd_network(args):
         print(f"\nPhone connected via {st['via']}.")
     elif st:
         print("\nPhone not connected right now.")
-    print("Details: README → Reaching your Mac from anywhere")
+    print("Details: README → Reaching your computer from anywhere")
     return 0
 
 
 def _relay_deploy(args):
-    """agentline relay deploy <user@host> [-i key] [--port 443]: install the relay over SSH and point the Mac at it."""
+    """agentline relay deploy <user@host> [-i key] [--port 443]: install the relay over SSH and point the computer at it."""
     if not args:
         print("usage: agentline relay deploy <user@public-ip> [-i ~/.ssh/key] [--port 443]")
         return 2
@@ -327,7 +335,7 @@ def _relay_deploy(args):
 
 
 def _restart_daemon():
-    _launchctl("kickstart", "-k", f"gui/{os.getuid()}/{LABEL}")
+    service.restart()
 
 
 # ---------------- install ----------------
@@ -362,12 +370,15 @@ def _write_json(path, data):
     tmp.replace(path)
 
 
-def _launchctl(*args):
-    return subprocess.run(["launchctl", *args], capture_output=True, text=True)
-
-
 def _mcp_argv(target):
-    return [sys.executable, str(BIN), "mcp", "--as", CALLER[target]]
+    return system.python_argv() + [str(BIN), "mcp", "--as", CALLER[target]]
+
+
+def _hook_cmd(which):
+    """The hook command line Claude Code runs (forward slashes: fine on Windows, and in Git Bash)."""
+    argv = system.python_argv()
+    py = Path(argv[0]).as_posix()
+    return f'"{py}"{" -X utf8" if system.IS_WIN else ""} "{BIN.as_posix()}" hook {which}  # {HOOK_TAG}'
 
 
 def _skill_dirs(target):
@@ -419,12 +430,11 @@ def _register(target, remove=False):
                 raise RuntimeError(f"claude mcp add failed: {r.stderr.strip()[-200:]}")
         s = _strip_our_hooks(_load_settings())
         if not remove:
-            run = f'"{sys.executable}" "{BIN}"'
             hooks = s.setdefault("hooks", {})
             hooks.setdefault("Stop", []).append({"hooks": [
-                {"type": "command", "command": f"{run} hook stop  # {HOOK_TAG}", "timeout": 600}]})
+                {"type": "command", "command": _hook_cmd("stop"), "timeout": 600}]})
             hooks.setdefault("Notification", []).append({"hooks": [
-                {"type": "command", "command": f"{run} hook notify  # {HOOK_TAG}", "timeout": 120}]})
+                {"type": "command", "command": _hook_cmd("notify"), "timeout": 120}]})
         if SETTINGS.exists() or not remove:
             _write_json(SETTINGS, s)
         done.append("MCP (claude mcp, user scope)")
@@ -466,44 +476,131 @@ def _register(target, remove=False):
     return done
 
 
+def _download(url, dest, what):
+    """Download with a progress line, to dest.part then into place."""
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part")
+    req = urllib.request.Request(url, headers={"User-Agent": "agentline-installer"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r, open(part, "wb") as f:
+            total = int(r.headers.get("Content-Length") or 0)
+            got, shown = 0, -1
+            while True:
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                f.write(chunk)
+                got += len(chunk)
+                pct = got * 100 // total if total else -1
+                if pct != shown and sys.stdout.isatty():
+                    print(f"\r  {what}: {got >> 20} MB" + (f" ({pct}%)" if total else ""), end="", flush=True)
+                    shown = pct
+        if sys.stdout.isatty():
+            print()
+    except OSError as e:
+        part.unlink(missing_ok=True)
+        raise RuntimeError(f"download failed ({e}); retry, or fetch {url} into {dest.parent} yourself")
+    part.replace(dest)
+    return dest
+
+
 def _download_model():
     model = Path(config.DEFAULTS["whisper_model"])
     if model.exists():
         return f"speech model: {model.name} (already here)"
-    model.parent.mkdir(parents=True, exist_ok=True)
     print(f"downloading the speech-to-text model (466 MB, once) to {model} …", flush=True)
-    part = model.with_name(model.name + ".part")
-    r = subprocess.run(["curl", "-L", "--fail", "--progress-bar", "-o", str(part), MODEL_URL])
-    if r.returncode != 0:
-        part.unlink(missing_ok=True)
-        raise RuntimeError(f"download failed; retry, or fetch {MODEL_URL} into {model.parent}/ yourself")
-    part.replace(model)
+    _download(MODEL_URL, model, model.name)
     return f"speech model: {model.name}"
 
 
-def _launchd_path(extra_bins):
-    dirs = []
-    for b in extra_bins:
-        if b and Path(b).exists():
-            dirs.append(str(Path(b).parent))
-            real = Path(os.path.realpath(b)).parent
-            dirs.append(str(real))
-    node = shutil.which("node")             # Codex and Gemini CLI are Node programs
-    if node:
-        dirs.append(str(Path(node).parent))
-    dirs += ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
-    seen = []
-    for d in dirs:
-        if d not in seen:
-            seen.append(d)
-    return ":".join(seen)
+WHISPER_REPO = "ggml-org/whisper.cpp"
+
+
+def _whisper_asset():
+    import platform
+    arm = platform.machine().lower() in ("arm64", "aarch64")
+    if system.IS_WIN:
+        return "whisper-bin-win-cpu-arm64.zip" if arm else "whisper-bin-x64.zip"
+    if system.IS_LINUX:
+        return "whisper-bin-ubuntu-arm64.tar.gz" if arm else "whisper-bin-ubuntu-x64.tar.gz"
+    return None
+
+
+def _whisper_works(exe):
+    from . import audio
+    try:
+        r = subprocess.run([exe, "--help"], capture_output=True, timeout=30, env=audio.whisper_env(exe),
+                           **system.no_window())
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _install_whisper():
+    """whisper.cpp: Homebrew's on macOS; on Windows and Linux, the official prebuilt release, into ~/.agentline."""
+    cli = config.find_whisper("whisper-cli")
+    if Path(cli).exists() and _whisper_works(cli):
+        return f"whisper.cpp: {cli}"
+    if system.IS_MAC:
+        raise RuntimeError("whisper.cpp is missing: run  brew install whisper-cpp  and then install again")
+    asset = _whisper_asset()
+    req = urllib.request.Request(f"https://api.github.com/repos/{WHISPER_REPO}/releases?per_page=20",
+                                 headers={"User-Agent": "agentline-installer"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        releases = json.loads(r.read())
+    found = next(((rel["tag_name"], a) for rel in releases for a in rel.get("assets", []) if a["name"] == asset),
+                 None)
+    if not found:
+        raise RuntimeError(f"no {asset} in whisper.cpp's releases; build it yourself (README → Linux) and put "
+                           "whisper-cli on PATH")
+    tag, a = found
+    root = config.HOME / "whisper"
+    print(f"downloading whisper.cpp {tag} ({a['size'] >> 20} MB) …", flush=True)
+    archive = _download(a["browser_download_url"], config.HOME / "downloads" / asset, asset)
+    digest = (a.get("digest") or "").removeprefix("sha256:")
+    if digest:
+        import hashlib
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
+            archive.unlink()
+            raise RuntimeError("whisper.cpp download doesn't match its checksum; try again")
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir(parents=True)
+    if asset.endswith(".zip"):
+        import zipfile
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(root)
+    else:
+        import tarfile
+        with tarfile.open(archive) as t:
+            if hasattr(tarfile, "data_filter"):
+                t.extractall(root, filter="data")
+            else:
+                t.extractall(root)
+    archive.unlink()
+    cli = config.find_whisper("whisper-cli")
+    if not (Path(cli).exists() and _whisper_works(cli)):
+        raise RuntimeError(f"the downloaded whisper.cpp doesn't run here ({cli}); build it yourself "
+                           "(README → Linux) and put whisper-cli on PATH")
+    return f"whisper.cpp {tag}: {cli}"
 
 
 def _link_cli():
-    """Put `agentline` on PATH: a symlink in the first folder on PATH we can write to."""
-    path_dirs = os.environ.get("PATH", "").split(":")
+    """Put `agentline` on PATH: a link (macOS, Linux) or a .cmd launcher (Windows) in a folder on PATH."""
+    norm = lambda p: os.path.normcase(os.path.normpath(str(p)))
+    path_dirs = {norm(d) for d in os.environ.get("PATH", "").split(os.pathsep) if d}
+    if system.IS_WIN:
+        local = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        for d in (Path.home() / ".local" / "bin", local / "Microsoft" / "WindowsApps"):
+            if norm(d) in path_dirs and d.is_dir():
+                launcher = d / "agentline.cmd"
+                py = " ".join(f'"{a}"' if " " in a or "\\" in a else a for a in system.python_argv())
+                launcher.write_text(f'@echo off\r\n{py} "{BIN}" %*\r\n', encoding="utf-8")
+                return f"command: {launcher}"
+        return f"command: run it as  py \"{BIN}\"  (or add a folder on PATH)"
     for d in (Path.home() / ".local" / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")):
-        if str(d) not in path_dirs or not d.is_dir() or not os.access(d, os.W_OK):
+        if norm(d) not in path_dirs or not d.is_dir() or not os.access(d, os.W_OK):
             continue
         link = d / "agentline"
         if link.is_symlink() or not link.exists():
@@ -511,6 +608,58 @@ def _link_cli():
             link.symlink_to(BIN)
             return f"command: {link}"
     return f"command: run it as {BIN} (or add {BIN.parent} to your PATH)"
+
+
+def _unlink_cli():
+    local = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    for d in (Path.home() / ".local" / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin"),
+              local / "Microsoft" / "WindowsApps"):
+        link = d / "agentline"
+        if link.is_symlink() and os.path.realpath(link) == os.path.realpath(BIN):
+            link.unlink()
+        cmd = d / "agentline.cmd"
+        if cmd.exists() and str(BIN) in cmd.read_text(errors="replace"):
+            cmd.unlink()
+
+
+def _discovery_setup():
+    """Make sure the phone can find this computer on the network (see mdns.py)."""
+    if system.IS_MAC:
+        return "network discovery: Bonjour (dns-sd)"
+    if system.IS_LINUX and shutil.which("avahi-publish-service"):
+        return "network discovery: Avahi"
+    try:
+        import zeroconf  # noqa: F401
+        return "network discovery: zeroconf"
+    except ImportError:
+        pass
+    r = subprocess.run([sys.executable, "-m", "pip", "install", "--user", "--quiet", "zeroconf"],
+                       capture_output=True, text=True)
+    if r.returncode == 0:
+        return "network discovery: zeroconf (installed with pip)"
+    hint = "sudo apt install avahi-utils" if system.IS_LINUX else "py -m pip install --user zeroconf"
+    return f"network discovery: off; the app can still pair by address (to turn it on: {hint})"
+
+
+def _firewall_hint(py):
+    if system.IS_MAC:
+        fw = subprocess.run(["/usr/libexec/ApplicationFirewall/socketfilterfw", "--getglobalstate"],
+                            capture_output=True, text=True).stdout
+        if "enabled" in fw:
+            real = os.path.realpath(py)
+            app = Path(real).parent.parent / "Resources" / "Python.app"
+            app = str(app) if app.exists() else real
+            print("\nmacOS firewall is on; if the phone can't connect, allow the daemon once:")
+            print(f"  sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add '{app}' --unblockapp '{app}'")
+    elif system.IS_WIN:
+        print("\nWindows may ask whether Python can accept connections: allow it on Private networks.")
+        print("If the phone can't connect, mark your Wi-Fi as Private (Settings → Network → Wi-Fi → your network),"
+              f" or run in an admin terminal:\n  netsh advfirewall firewall add rule name=AgentLine dir=in "
+              f"action=allow protocol=TCP localport={config.load()['port']} profile=private")
+    elif shutil.which("ufw"):
+        st = subprocess.run(["ufw", "status"], capture_output=True, text=True).stdout
+        if "active" in st and "inactive" not in st:
+            print(f"\nufw is on; let the phone in:  sudo ufw allow {config.load()['port']}/tcp")
 
 
 def _parse_install(args):
@@ -535,7 +684,7 @@ def cmd_install(args=()):
     opts = _parse_install(list(args))
     cfg = config.load()
     targets = opts["agents"]
-    if not targets:                              # default: every agent found on this Mac, else Claude Code
+    if not targets:                              # default: every agent found on this computer, else Claude Code
         targets = [t for t in ("claude", "codex", "gemini") if Path(agents.resolve_bin(t)).exists()] or ["claude"]
     talk = opts["talk"] or next((t for t in targets if t in ("claude", "codex", "gemini")
                                  and Path(agents.resolve_bin(t)).exists()), None)
@@ -546,11 +695,12 @@ def cmd_install(args=()):
         if current != talk or opts["talk"]:
             config.update(agent={"preset": talk, "bin": agents.resolve_bin(agents.PRESETS[talk]["bin"]) or None})
 
-    print("AgentLine install\n")
-    if not shutil.which("whisper-cli") and not Path(config.DEFAULTS["whisper_bin"]).exists():
-        print("✗ whisper.cpp is missing: run  brew install whisper-cpp  and then install again")
+    print(f"AgentLine install ({system.NAME})\n")
+    try:
+        print("✓", _install_whisper())
+    except (OSError, RuntimeError, ValueError) as e:
+        print("✗", e)
         return 1
-    print("✓ whisper.cpp:", shutil.which("whisper-cli") or config.DEFAULTS["whisper_bin"])
     if opts["model"]:
         try:
             print("✓", _download_model())
@@ -560,28 +710,12 @@ def cmd_install(args=()):
 
     py = sys.executable
     config.LOG_DIR.mkdir(parents=True, exist_ok=True)
-    uid = os.getuid()
-    LA_DIR.mkdir(parents=True, exist_ok=True)
     bins = [agents.resolve_bin(t) for t in ("claude", "codex", "gemini")] + [agents.settings(config.load())["bin"]]
-    plistlib.dump({
-        "Label": LABEL, "ProgramArguments": [py, str(BIN), "daemon"], "RunAtLoad": True, "KeepAlive": True,
-        "EnvironmentVariables": {"PATH": _launchd_path(bins)}, "ProcessType": "Interactive",
-        "StandardOutPath": str(config.LOG_DIR / "daemon.log"), "StandardErrorPath": str(config.LOG_DIR / "daemon.log"),
-    }, open(PLIST, "wb"))
-    _launchctl("bootout", f"gui/{uid}/{LABEL}")
-    for _ in range(40):                      # bootout returns before the old daemon is gone; bootstrap would fail (5)
-        if _launchctl("print", f"gui/{uid}/{LABEL}").returncode != 0:
-            break
-        time.sleep(0.25)
-    for attempt in range(5):
-        r = _launchctl("bootstrap", f"gui/{uid}", str(PLIST))
-        if r.returncode == 0:
-            break
-        time.sleep(1)
-    if r.returncode != 0:
-        print("✗ launchctl bootstrap failed:", r.stderr.strip())
+    try:
+        print("✓ daemon:", service.install(bins))
+    except (OSError, RuntimeError) as e:
+        print("✗ daemon:", e)
         return 1
-    print("✓ daemon: starts at login (launchd", LABEL + ")")
     print("✓", _link_cli())
 
     done = []
@@ -598,33 +732,22 @@ def cmd_install(args=()):
     print(f"✓ who answers your calls: {a['name']} ({a['preset']}"
           + (f", {a['bin']})" if a["bin"] else ")")
           + ("" if agents.available(config.load()) else "   ← not usable yet: see  agentline agent"))
-    for _ in range(40):
-        if proto.SOCK.exists():
+    print("✓", _discovery_setup())
+    for _ in range(60):
+        if proto.api_ready():
             break
         time.sleep(0.25)
     print()
     cmd_status()
-    fw = subprocess.run(["/usr/libexec/ApplicationFirewall/socketfilterfw", "--getglobalstate"],
-                        capture_output=True, text=True).stdout
-    if "enabled" in fw:
-        real = os.path.realpath(py)
-        app = Path(real).parent.parent / "Resources" / "Python.app"
-        app = str(app) if app.exists() else real
-        print("\nmacOS firewall is on; if the phone can't connect, allow the daemon once:")
-        print(f"  sudo /usr/libexec/ApplicationFirewall/socketfilterfw --add '{app}' --unblockapp '{app}'")
-    print("\nNext: restart your agent(s) so they load the phone tools, install the Android app, then run"
-          "  agentline pair")
+    _firewall_hint(py)
+    print("\nNext: restart your agent(s) so they load the phone tools, install the phone app (Android or iPhone),"
+          " then run  agentline pair")
     return 0
 
 
 def cmd_uninstall():
-    uid = os.getuid()
-    _launchctl("bootout", f"gui/{uid}/{LABEL}")
-    PLIST.unlink(missing_ok=True)
-    for d in (Path.home() / ".local" / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")):
-        link = d / "agentline"
-        if link.is_symlink() and os.path.realpath(link) == os.path.realpath(BIN):
-            link.unlink()
+    service.uninstall()
+    _unlink_cli()
     for t in TARGETS:
         try:
             _register(t, remove=True)
@@ -686,7 +809,7 @@ def cmd_update(args):
     except (OSError, ValueError) as e:
         print(f"couldn't check for updates: {e}")
         return 1
-    print(f"this Mac: AgentLine {r['current']}   latest release: {r['latest'] or '?'}")
+    print(f"this computer: AgentLine {r['current']}   latest release: {r['latest'] or '?'}")
     if "--check" in args:
         print("an update is available: run  agentline update" if r["mac_outdated"] else "you're up to date")
         return 0
@@ -715,7 +838,7 @@ def cmd_post_update(old):
         except (OSError, RuntimeError, ValueError) as e:
             print(f"✗ {t}: {e}")
     if appupdate.local_build(cfg):
-        print("· phone app: you build it yourself; rebuild it to update  (cd android && ./gradlew assembleRelease)")
+        print("· Android app: you build it yourself; rebuild it to update  (cd android && ./gradlew assembleRelease)")
     else:
         try:
             got = updates.fetch_app(updates.check(cfg))
@@ -790,8 +913,14 @@ def cmd_doctor(args):
     line(not behind, f"AgentLine {__version__}" + (f" (latest {st_u['latest']})" if st_u.get("latest") else ""),
          "agentline update")
     line(sys.version_info >= (3, 9), f"Python {sys.version.split()[0]}", "needs Python 3.9 or newer")
+    print(f"· {system.NAME}, computer name '{cfg['name']}'")
     wb = Path(cfg["whisper_bin"])
-    line(wb.exists(), f"whisper.cpp: {wb}", "brew install whisper-cpp")
+    line(wb.exists(), f"whisper.cpp: {wb}", "brew install whisper-cpp" if system.IS_MAC else "agentline install")
+    from . import audio
+    audio.configure(cfg)
+    vs = audio.voices()
+    line(bool(vs), f"voice: {audio.engine()}, {audio.best_voice(cfg['voice']) or 'none found'}",
+         "install espeak-ng, or set up a Piper voice (README → Voices)")
     wm = Path(cfg["whisper_model"])
     line(wm.exists(), f"speech model: {wm.name}", "agentline install (downloads it), or see README")
     try:
@@ -838,6 +967,10 @@ def main(argv=None):
     if cmd == "daemon":
         from . import daemon
         return daemon.main()
+    if cmd == "service-run":
+        return service.run_supervised()
+    if cmd == "job-run":
+        return agents.job_run(argv)
     handlers = {
         "status": cmd_status, "info": cmd_status, "pair": cmd_pair, "devices": cmd_devices,
         "unpair": lambda: cmd_unpair(arg), "away": lambda: cmd_away(arg), "call": lambda: cmd_call(" ".join(argv)),

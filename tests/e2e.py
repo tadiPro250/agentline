@@ -36,7 +36,7 @@ PROCS = []
 BIN = ROOT / "bin" / "agentline"
 MODELS = Path(os.environ.get("AGENTLINE_MODELS", Path.home() / ".agentline" / "models"))
 RESULTS = {}
-VOICE = "Rishi"
+VOICE = "Rishi" if sys.platform == "darwin" else None      # the test caller's voice; elsewhere the default
 
 
 def check(name, ok, detail=""):
@@ -48,31 +48,71 @@ def voice(text):
     return audio.speak(text, voice=VOICE).tobytes()
 
 
+TOOLS = {}
+
+
+def tool(name, code):
+    """A stand-in command-line tool written in Python: a shell launcher on macOS/Linux; on Windows a real .exe
+    launcher (as pip makes for console scripts), so arguments with newlines arrive intact like with real CLIs."""
+    (TMP / "bin" / f"tool_{name}.py").write_text(code)
+    if os.name == "nt":
+        from pip._vendor.distlib.scripts import ScriptMaker
+        m = ScriptMaker(None, str(TMP / "bin"))
+        m.executable = sys.executable
+        m.variants = {""}
+        m.make(f"{name} = tool_{name}:main")
+        TOOLS[name] = str(TMP / "bin" / f"{name}.exe")
+    else:
+        launcher = TMP / "bin" / name
+        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{TMP / "bin" / f"tool_{name}.py"}" "$@"\n')
+        (TMP / "bin" / f"tool_{name}.py").write_text(code + "\nimport sys\nsys.exit(main())\n")
+        os.chmod(launcher, 0o755)
+        TOOLS[name] = str(launcher)
+    return TOOLS[name]
+
+
 def setup_env():
     (TMP / "bin").mkdir()
-    (TMP / "bin" / "claude").write_text(f"""#!/bin/sh
-if [ "$1" = "agents" ]; then echo '[]'; exit 0; fi
-if [ "$1" = "-p" ]; then exec python3 "{ROOT / 'tests' / 'fake_brain.py'}" "$@"; fi
-python3 -c 'import json,sys,os; open("{TMP}/claude-calls.jsonl","a").write(json.dumps({{"cwd":os.getcwd(),"args":sys.argv[1:]}})+"\\n")' "$@"
-echo "Started background session 1a2b3c4d"
+    tool("claude", f"""
+import json, os, subprocess, sys
+def main():
+    a = sys.argv[1:]
+    if a[:1] == ["agents"]:
+        print("[]")
+        return 0
+    if a[:1] == ["-p"]:
+        return subprocess.call([sys.executable, {str(ROOT / 'tests' / 'fake_brain.py')!r}, *a])
+    with open({str(TMP / 'claude-calls.jsonl')!r}, "a") as f:
+        f.write(json.dumps({{"cwd": os.getcwd(), "args": a}}) + "\\n")
+    print("Started background session 1a2b3c4d")
+    return 0
 """)
-    (TMP / "bin" / "gh").write_text("""#!/bin/sh
-cat <<'JSON'
-[{"number":815,"title":"test(sync): cover offline edits","url":"https://github.com/acme/notes-app/pull/815","repository":{"nameWithOwner":"acme/notes-app"},"author":{"login":"alex"},"updatedAt":"2026-11-29T10:00:00Z","isDraft":false},
- {"number":816,"title":"fix(ui): keep the cursor after autosave","url":"https://github.com/acme/notes-app/pull/816","repository":{"nameWithOwner":"acme/notes-app"},"author":{"login":"sam"},"updatedAt":"2026-11-29T11:00:00Z","isDraft":false}]
-JSON
+    tool("gh", "def main():\n    print(open(" + repr(str(TMP / "gh.json")) + ").read())\n")
+    (TMP / "gh.json").write_text(json.dumps([
+        {"number": 815, "title": "test(sync): cover offline edits", "url": "https://github.com/acme/notes-app/pull/815",
+         "repository": {"nameWithOwner": "acme/notes-app"}, "author": {"login": "alex"},
+         "updatedAt": "2026-11-29T10:00:00Z", "isDraft": False},
+        {"number": 816, "title": "fix(ui): keep the cursor after autosave",
+         "url": "https://github.com/acme/notes-app/pull/816", "repository": {"nameWithOwner": "acme/notes-app"},
+         "author": {"login": "sam"}, "updatedAt": "2026-11-29T11:00:00Z", "isDraft": False}]))
+    tool("tailscale", f"""
+import sys
+def main():
+    if sys.argv[1:2] == ["ip"]:
+        print({TAILNET_IP!r})
 """)
-    (TMP / "bin" / "tailscale").write_text(f'#!/bin/sh\n[ "$1" = "ip" ] && echo {TAILNET_IP}\n')
     for kind in ("codex", "gemini"):
-        (TMP / "bin" / kind).write_text(f'#!/bin/sh\nexec "{sys.executable}" "{ROOT / "tests" / "fake_agent.py"}" {kind} "$@"\n')
-    for f in ("claude", "gh", "tailscale", "codex", "gemini"):
-        os.chmod(TMP / "bin" / f, 0o755)
+        tool(kind, f"""
+import subprocess, sys
+def main():
+    return subprocess.call([sys.executable, {str(ROOT / 'tests' / 'fake_agent.py')!r}, {kind!r}, *sys.argv[1:]])
+""")
     for proj in ("garden-bot", "notesApp", "trip-planner"):   # stand-in projects
         (TMP / "projects" / proj / ".git").mkdir(parents=True)
     (TMP / "projects" / "notesApp" / ".git" / "config").write_text(
         '[remote "origin"]\n\turl = https://github.com/acme/notes-app.git\n')
     cfg = config.load()
-    cfg["agent"] = dict(cfg["agent"], preset="claude", bin=str(TMP / "bin" / "claude"))
+    cfg["agent"] = dict(cfg["agent"], preset="claude", bin=TOOLS["claude"])
     cfg.update(port=PORT, name="Test Mac", reply_start_timeout=4,
                whisper_model=str(MODELS / "ggml-small.en.bin"), whisper_fallback_model=str(MODELS / "ggml-base.en.bin"),
                project_roots=[str(TMP / "projects")], workspace=str(TMP / "workspace"))
@@ -81,15 +121,16 @@ JSON
     cfg["updates"] = {"check": False, "repo": "x/y", "api": f"http://127.0.0.1:{RELEASES_PORT}/releases/latest"}
     cfg["app_build_dir"] = str(TMP / "no-local-build")
     config.save(cfg)
-    env = dict(os.environ, PATH=f"{TMP / 'bin'}:{os.environ['PATH']}")
+    env = dict(os.environ, PATH=f"{TMP / 'bin'}{os.pathsep}{os.environ['PATH']}",
+               PYTHONPATH=str(TMP / "bin"))      # the Windows .exe stand-ins import their tool_*.py from there
     relay = subprocess.Popen([sys.executable, str(ROOT / "relay" / "relay.py"), "--port", str(RELAY_PORT),
                               "--host", "127.0.0.1"], env=dict(env, RELAY_SECRET=RELAY_SECRET),
                              stdout=open(TMP / "relay.log", "w"), stderr=subprocess.STDOUT)
     PROCS.append(relay)
     daemon = subprocess.Popen([sys.executable, str(BIN), "daemon"], env=env, stdout=open(TMP / "daemon.log", "w"),
                               stderr=subprocess.STDOUT)
-    for _ in range(200):
-        if proto.SOCK.exists():
+    for _ in range(300):
+        if proto.api_ready():
             break
         time.sleep(0.1)
     return daemon, env
@@ -398,7 +439,7 @@ async def scenario_other_agents(ph):
     from agentline import brain, tasks
     base = config.load()
     for kind in ("codex", "gemini"):
-        cfg = dict(base, agent={"preset": kind, "bin": str(TMP / "bin" / kind)})
+        cfg = dict(base, agent={"preset": kind, "bin": TOOLS[kind]})
         check(f"{kind}: preset is usable and named", agents.available(cfg) and agents.name(cfg) == kind.title())
         a = brain.Assistant(cfg)
         a.heard("Hi there, can you hear me?")
@@ -416,11 +457,11 @@ async def scenario_other_agents(ph):
                                          "print('thinking... {\"say\": \"custom works\", \"action\": \"none\"}')"]})
     r = await agents.run_structured(cfg, "talk", "sys", "prompt", {"type": "object"})
     check("custom: any command that prints JSON works", r["say"] == "custom works" and agents.name(cfg) == "Robo")
-    ok, secs, detail = await agents.selftest(dict(base, agent={"preset": "codex", "bin": str(TMP / "bin" / "codex")}))
+    ok, secs, detail = await agents.selftest(dict(base, agent={"preset": "codex", "bin": TOOLS["codex"]}))
     check("agent self-test (doctor) passes against a working agent", ok, detail)
 
     # a headless job: launched, tracked across processes, finished; the daemon saves its result to the phone
-    cfg = dict(base, agent={"preset": "codex", "bin": str(TMP / "bin" / "codex")})
+    cfg = dict(base, agent={"preset": "codex", "bin": TOOLS["codex"]})
     ph.toasts = []
     job = await asyncio.to_thread(tasks.launch, cfg, "add a wiring section to the README", "garden-bot",
                                   str(TMP / "projects" / "garden-bot"), None, "task", "☎ Wiring section")
@@ -522,7 +563,7 @@ def scenario_install_targets():
     (home / ".codex").mkdir(parents=True)
     (home / ".codex" / "config.toml").write_text('model = "gpt-5"\n\n[mcp_servers.phone]\ncommand = "old"\n\n'
                                                  '[mcp_servers.other]\ncommand = "keep-me"\n')
-    env = dict(os.environ, HOME=str(home))
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
     env.pop("CODEX_HOME", None)
     code = ("import sys; from agentline import cli\n"
             "for t in ('codex', 'gemini', 'antigravity'): print(cli._register(t, remove=sys.argv[1] == 'rm'))")
