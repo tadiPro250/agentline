@@ -85,7 +85,8 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
-      - name: Build the debug APK
+      - name: Build the debug APK (with the Android SDK that comes on the runner)
         working-directory: android
-        run: ./gradlew --no-daemon assembleDebug
+        run: |
+          echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > local.properties
+          ./gradlew --no-daemon assembleDebug
