@@ -1,0 +1,188 @@
+# Setting up AgentLine (instructions for an AI agent)
+
+> **You are an AI coding agent** (Claude Code, Codex, Gemini CLI, Antigravity, or similar), and the user asked you
+> to set up AgentLine on their Mac. Follow these steps in order. Run the commands yourself. Stop and ask the
+> user only where a step says **Ask**, or when something needs their hands (their phone, a sign-in, a password).
+> Keep the user informed in short messages: what you're doing and what's next.
+
+AgentLine is a private phone line between the user's Android phone and you, the agent on their Mac. When it's
+set up, you can phone the user (MCP tool `call_user`), and they can call you and ask for anything. The parts are:
+
+- **The daemon** (`agentline daemon`): runs at login and holds the line to the phone. It speaks with macOS
+  voices and listens with whisper.cpp, all on the Mac.
+- **The phone tools** (`agentline mcp`, an MCP server named `phone`) plus a **skill** that teaches the agent
+  when and how to call.
+- **The Android app**: a prebuilt APK from the GitHub releases, or built from `android/`.
+- **Optionally, a route from other networks**: Tailscale, or the user's own relay server.
+
+---
+
+## 0. Know who you are
+
+Work out which agent you are. You'll pass it to the installer as `--agent`:
+
+| You are | `--agent` | Who answers when the user calls |
+|---|---|---|
+| Claude Code | `claude` | you (`claude -p`, `claude --bg` for jobs) |
+| Codex CLI | `codex` | you (`codex exec`) |
+| Gemini CLI | `gemini` | you (`gemini -p`) |
+| Antigravity | `antigravity` | see step 4: Antigravity gets the phone tools, but a CLI agent has to answer calls |
+| Anything else with MCP | (none) | see "Other agents" at the end |
+
+If the user also uses other agents on this Mac, you can give them the phone tools too
+(for example `--agent claude,codex`).
+
+## 1. Check the basics
+
+```sh
+sw_vers -productVersion        # macOS 13 or newer
+python3 --version              # 3.9 or newer
+brew --version                 # Homebrew (https://brew.sh) is needed for whisper.cpp
+git --version
+```
+
+If Homebrew is missing, **ask** the user before installing it, because it needs their password. Then:
+
+```sh
+brew install whisper-cpp
+```
+
+## 2. Get the code
+
+```sh
+git clone https://github.com/tadiPro250/agentline.git ~/agentline   # or: git -C ~/agentline pull
+```
+
+## 3. Ask about networks
+
+**Ask** the user how their phone should reach this Mac when they're out. Show them this, and recommend Tailscale
+if they don't know:
+
+| Option | Cost | Setup | Works from |
+|---|---|---|---|
+| **Same Wi-Fi only** | free | nothing | home or the same network only |
+| **Tailscale** (recommended) | free | about 3 min, an app on both devices | anywhere |
+| **Your own relay** on a small server (for example Oracle Cloud Always Free) | free | about 15 min, a cloud account | anywhere, no VPN app on the phone |
+
+Remember the answer for step 7.
+
+## 4. Install
+
+```sh
+~/agentline/bin/agentline install --agent <you>          # e.g. --agent codex   or   --agent claude,codex
+```
+
+This command:
+
+- downloads the speech model (466 MB, once)
+- starts the daemon at login
+- links `agentline` onto PATH
+- registers the `phone` MCP server and copies the skill into each agent's config:
+
+| Agent | MCP server goes in | Skill goes in |
+|---|---|---|
+| Claude Code | `claude mcp add -s user` | `~/.claude/skills/agentline/` |
+| Codex | `~/.codex/config.toml` (`tool_timeout_sec = 600`) | `~/.agents/skills/agentline/` |
+| Gemini CLI | `~/.gemini/settings.json` | `~/.agents/skills/agentline/` |
+| Antigravity | `~/.gemini/antigravity/mcp_config.json` (and/or `~/.gemini/config/mcp_config.json`) | `~/.gemini/skills/agentline/` |
+
+If your own MCP or skills location differs from that table (agents move these between versions), check your own
+documentation. Then put the same entry where you actually read it:
+
+```json
+{"mcpServers": {"phone": {"command": "<python3 path>", "args": ["<home>/agentline/bin/agentline", "mcp", "--as", "<YourName>"]}}}
+```
+
+Then copy `~/agentline/skills/agentline/` into your skills folder.
+
+**Who answers calls.** `install` makes the first CLI agent in `--agent` the one that answers. Check it with:
+
+```sh
+agentline agent          # shows the preset, the CLI it found, and the commands it will run
+agentline agent test     # one real test turn
+```
+
+If the test fails, read the error, then fix the `"agent"` block in `~/.agentline/config.json` (see
+`docs/agents.md` for the command templates), and run the test again. **Antigravity:** if `gemini` (Gemini CLI)
+is installed, run `agentline agent set gemini`. If the user has the Antigravity CLI with a headless mode, set it
+up as a `custom` preset with the three command templates. Otherwise tell the user that calls *from* AgentLine
+work, and that to call *in*, they need a CLI agent (Claude Code, Codex or Gemini CLI) to answer.
+
+## 5. Put the app on the phone
+
+The simplest way: **ask** the user to open this link on their Android phone (Android 12 or newer):
+
+> https://github.com/tadiPro250/agentline/releases/latest/download/agentline.apk
+
+They tap it, allow installing from the browser when Android asks, and install it.
+
+If `adb devices` shows their phone, you can install it for them instead:
+
+```sh
+curl -L -o /tmp/agentline.apk https://github.com/tadiPro250/agentline/releases/latest/download/agentline.apk
+adb install -r /tmp/agentline.apk
+```
+
+(Building it yourself also works: `cd ~/agentline/android && ./gradlew assembleRelease`. This needs JDK 17+ and
+the Android SDK.)
+
+## 6. Pair
+
+The phone should be on the **same Wi-Fi as the Mac** for pairing. Run:
+
+```sh
+agentline pair
+```
+
+Tell the user the 8-digit **code** and the **safety code**. In the app they tap their Mac (or type the address
+shown), enter the code, and check that the safety code matches. If the app can't find the Mac and the macOS
+firewall is on, `agentline install` printed a `socketfilterfw` command. **Ask** before running it (it uses `sudo`).
+
+## 7. Set up the network they chose
+
+**Same Wi-Fi only:** nothing to do.
+
+**Tailscale:**
+
+1. **Ask** to install Tailscale on the Mac (`brew install --cask tailscale`, or the App Store), and have the user
+   sign in.
+2. Have the user install **Tailscale** from the Play Store on the phone and sign in to the **same account**.
+   Suggest turning on *Always-on VPN* for Tailscale in Android settings.
+3. Run `agentline network`. It should list a Tailscale address. The phone picks the route up on its next
+   connect: toggle the phone's Wi-Fi off, and the app's status pill should read "· Tailscale".
+
+**Your own relay:** walk the user through `relay/README.md`. They create the free VM and open TCP 443. Once
+they give you the VM's public IP and SSH key path, run:
+
+```sh
+agentline relay deploy ubuntu@<public-ip> -i <path-to-ssh-key>
+agentline network            # "Your relay: up"
+```
+
+## 8. Check everything, then call
+
+```sh
+agentline doctor
+agentline call "Hi, it's <YourName>. AgentLine is set up. Can you hear me okay?"
+```
+
+`agentline call` rings the phone, says the message, and prints what the user said back. If it works, you're
+done. Tell the user:
+
+- **To call you:** open the app and tap **Call**, then talk after the soft chime.
+- **To have you call them:** turn on **Away mode** (in the app, or `agentline away on`). With it on, any agent
+  session can phone them when it's blocked or finished.
+- **Their results** land in the app's **Saved** tab.
+- **Restart open agent sessions** so they load the phone tools.
+
+## Other agents
+
+Any agent that supports MCP over stdio can use the phone tools. Register `agentline mcp --as <Name>` as an MCP
+server named `phone`, and copy the skill (or the `call_user` guidance in it) wherever that agent reads
+instructions. To have it answer calls too, add it as a `custom` preset (see `docs/agents.md`).
+
+## Don't
+
+- Don't open ports on the user's router. The relay and Tailscale exist so nothing on the Mac faces the internet.
+- Don't print or commit secrets: the relay secret and the files in `~/.agentline/` stay on the Mac.
+- Don't skip the safety-code check when pairing.

@@ -1,0 +1,14 @@
+<resources>
+    <style name="Theme.AgentLine" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <style name="Theme.AgentLine.Call" parent="Theme.AgentLine">
+        <item name="android:windowBackground">@color/call_bg</item>
+    </style>
+    <color name="bg">#FF0E0D0C</color>
+    <color name="call_bg">#FF120F0D</color>
+    <color name="accent">#FFD97757</color>
+</resources>

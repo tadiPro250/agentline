@@ -1,0 +1,11 @@
+__pycache__/
+.claude/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+.kotlin/
+android/.kotlin/
+android/keystore.properties
+*.jks
+*.keystore
