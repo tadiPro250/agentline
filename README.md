@@ -98,6 +98,9 @@ Restart any agent sessions you have open so they load the tools.
 [latest release](https://github.com/tadiPro250/agentline/releases/latest) and install it. You can also build it
 yourself: `cd android && ./gradlew assembleRelease` (needs JDK 17+ and the Android SDK).
 
+Android treats it like any app from outside the Play Store. Allow your browser to install apps when it asks.
+If Play Protect offers to scan it, let it, then tap **Install**.
+
 **4. Pair** (phone and Mac on the same Wi-Fi):
 
 ```sh

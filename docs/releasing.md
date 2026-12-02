@@ -42,6 +42,28 @@ harmless: phones get a quick identical update, and every Mac is told to run `age
   update installed apps: everyone would have to uninstall and reinstall, and re-pair.
 - To build on another machine, copy the `.jks` file and `keystore.properties` there.
 
+## Android developer verification (plan for 2027)
+
+Google is rolling out *developer verification* for Android apps installed outside the Play Store:
+
+- **Since 30 September 2026:** enforced in Brazil, Indonesia, Singapore and Thailand, for installs through
+  participating app stores.
+- **2027:** planned for all certified Android devices worldwide. Apps from unregistered developers will then only
+  install through adb or Android's "advanced flow".
+
+Some recent Google Play emulator images already enforce it, and refuse an in-app update with
+`INSTALL_FAILED_VERIFICATION_FAILURE`.
+
+To keep the in-app updates one tap for everyone, register AgentLine before the global rollout:
+
+1. Verify your identity in the
+   [Android Developer Console](https://developer.android.com/developer-verification) (free).
+2. Register the package name `io.github.tadipro250.agentline` together with the **release signing key**
+   (certificate SHA-256 above).
+
+Registering doesn't need the Play Store, and doesn't change how releases are published. The release flow above
+stays the same.
+
 ## Forks
 
 If you publish your own fork:
