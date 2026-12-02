@@ -1,6 +1,6 @@
-"""Keeps the Mac reachable through your relay (relay/relay.py) when the phone is on another network.
+"""Keeps the computer reachable through your relay (relay/relay.py) when the phone is on another network.
 
-The relay only forwards bytes: every relayed connection is piped into this Mac's own TLS server, so the
+The relay only forwards bytes: every relayed connection is piped into this computer's own TLS server, so the
 phone still checks the pinned certificate and its device token exactly as it does on Wi-Fi.
 """
 import asyncio

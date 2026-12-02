@@ -158,7 +158,7 @@ private fun HomeTab(conn: Conn, server: ServerState, onOpen: (Note) -> Unit, goT
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            ScreenTitle(hello, null) { ConnPill(conn, server.mac.ifBlank { prefs.macName ?: "Mac" }, via) }
+            ScreenTitle(hello, null) { ConnPill(conn, server.mac.ifBlank { prefs.macName ?: "Computer" }, via) }
         }
         item { SetupWarnings(refresh) { refresh++ } }
         item { UpdateCard() }
@@ -168,7 +168,7 @@ private fun HomeTab(conn: Conn, server: ServerState, onOpen: (Note) -> Unit, goT
 
         val active = server.tasks.filter { it.state == "running" || it.state == "blocked" }
         val recentJobs = (active + server.tasks.filter { it !in active }).take(5)
-        item { SectionHeader("On your Mac") }
+        item { SectionHeader("On your computer") }
         if (recentJobs.isEmpty()) item {
             Card { Text("Jobs you hand off on a call show up here while ${LineHub.agent.value} works on them, and it calls you when " +
                 "they're done.", color = Palette.Muted, fontSize = 14.sp, lineHeight = 20.sp) }
@@ -196,13 +196,13 @@ private fun CallHero(conn: Conn) {
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text("Call ${LineHub.agent.collectAsState().value}", color = Palette.Text, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
-                    Text(if (online) "Ready on your Mac" else if (conn == Conn.CONNECTING) "Connecting to your Mac…"
-                        else "Your Mac is offline", color = if (online) Palette.Green else Palette.Muted, fontSize = 14.sp)
+                    Text(if (online) "Ready on your computer" else if (conn == Conn.CONNECTING) "Connecting to your computer…"
+                        else "Your computer is offline", color = if (online) Palette.Green else Palette.Muted, fontSize = 14.sp)
                 }
             }
             Spacer(Modifier.height(14.dp))
             Text("Ask anything, the way you'd ask a person: look something up, save it for later, or get " +
-                "something done on your Mac.", color = Palette.Muted, fontSize = 15.sp, lineHeight = 21.sp)
+                "something done on your computer.", color = Palette.Muted, fontSize = 15.sp, lineHeight = 21.sp)
             Spacer(Modifier.height(18.dp))
             Row(
                 Modifier.fillMaxWidth().height(54.dp).clip(RoundedCornerShape(18.dp))
@@ -381,7 +381,7 @@ private fun NoteSheet(n: Note, onClose: () -> Unit) {
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false }, containerColor = Palette.SurfaceHi,
         title = { Text("Delete “${n.title}”?", color = Palette.Text) },
-        text = { Text("It's removed from your phone and your Mac.", color = Palette.Muted) },
+        text = { Text("It's removed from your phone and your computer.", color = Palette.Muted) },
         confirmButton = { TextButton({ LineHub.service?.deleteNote(n.id); confirm = false; onClose() }) {
             Text("Delete", color = Palette.Red) } },
         dismissButton = { TextButton({ confirm = false }) { Text("Keep", color = Palette.Text) } },
@@ -456,10 +456,10 @@ private fun SettingsTab(conn: Conn, server: ServerState) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = listPadding, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { ScreenTitle("Settings") }
 
-        item { SectionHeader("Your Mac") }
+        item { SectionHeader("Your computer") }
         item {
             Card {
-                SettingLine("Mac", server.mac.ifBlank { prefs.macName ?: "—" })
+                SettingLine("Computer", server.mac.ifBlank { prefs.macName ?: "—" })
                 SettingLine("Connection", when (conn) {
                     Conn.ONLINE -> when (via) {
                         "relay" -> "Online · through your relay"
@@ -491,8 +491,8 @@ private fun SettingsTab(conn: Conn, server: ServerState) {
                     Column(Modifier.weight(1f)) {
                         Text("Pull request reviews", color = Palette.Text, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                         Text(if (server.prs.enabled) "${LineHub.agent.value} reviews PRs waiting on you in batches and calls you with " +
-                            "the drafts. Needs the GitHub CLI on your Mac." else "For developers: batch-review pull " +
-                            "requests waiting on you (needs the GitHub CLI on your Mac).",
+                            "the drafts. Needs the GitHub CLI on your computer." else "For developers: batch-review pull " +
+                            "requests waiting on you (needs the GitHub CLI on your computer).",
                             color = Palette.Muted, fontSize = 13.sp, lineHeight = 18.sp)
                         if (server.prs.enabled && server.prs.rule.isNotBlank())
                             Text(server.prs.rule.replaceFirstChar { it.uppercase() } + ".", color = Palette.Faint,
@@ -568,7 +568,7 @@ private fun VoiceCard(server: ServerState, conn: Conn) {
             Spacer(Modifier.height(6.dp))
             Text("Tap a voice to use it and hear how it sounds. ▶ just plays a sample.", color = Palette.Faint,
                 fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(start = 10.dp, bottom = 6.dp))
-            VoiceChoice("Automatic", "The most natural voice on your Mac", v.auto, online, preview, null) {
+            VoiceChoice("Automatic", "The most natural voice on your computer", v.auto, online, preview, null) {
                 if (!v.auto) LineHub.service?.setVoice(null)
                 LineHub.service?.previewVoice(null)
             }
@@ -579,11 +579,9 @@ private fun VoiceCard(server: ServerState, conn: Conn) {
                     LineHub.service?.previewVoice(o.name)
                 }
             }
-            if (v.options.none { it.quality != "standard" }) {
+            if (v.hint.isNotBlank() && v.options.none { it.quality != "standard" }) {
                 Spacer(Modifier.height(8.dp))
-                Text("For a voice that sounds like a person, download one on your Mac: System Settings → " +
-                    "Accessibility → Spoken Content → System voice → Manage Voices (pick a Premium or Siri voice).",
-                    color = Palette.Faint, fontSize = 12.sp, lineHeight = 17.sp)
+                Text(v.hint, color = Palette.Faint, fontSize = 12.sp, lineHeight = 17.sp)
             }
         }
     }
@@ -606,7 +604,7 @@ private fun VoiceChoice(name: String, detail: String, selected: Boolean, enabled
                     Icon(Icons.Filled.Check, null, tint = Palette.Accent, modifier = Modifier.size(16.dp))
                 }
             }
-            Text(if (mine && preview!!.playing) "Playing sample…" else if (mine) "Getting a sample from your Mac…" else detail,
+            Text(if (mine && preview!!.playing) "Playing sample…" else if (mine) "Getting a sample from your computer…" else detail,
                 color = if (mine) Palette.AccentHi else Palette.Faint, fontSize = 12.sp)
         }
         Box(Modifier.size(40.dp).clip(CircleShape)
@@ -634,7 +632,7 @@ fun ConnPill(conn: Conn, mac: String, via: String?) {
             else -> mac
         } to Palette.Green
         Conn.CONNECTING -> "Connecting" to Palette.Amber
-        Conn.OFFLINE -> "Mac offline" to Palette.Red
+        Conn.OFFLINE -> "Computer offline" to Palette.Red
         Conn.UNPAIRED -> "Not paired" to Palette.Muted
     }
     Row(
@@ -658,7 +656,7 @@ fun UpdateCard() {
     Card(pad = 14, onClick = onClick@{
         if (progress != null) return@onClick
         if (!ctx.packageManager.canRequestPackageInstalls()) {
-            LineHub.toast.tryEmit("Allow AgentLine to install updates from your Mac, then tap again")
+            LineHub.toast.tryEmit("Allow AgentLine to install updates from your computer, then tap again")
             ctx.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${ctx.packageName}")))
         } else LineHub.service?.requestUpdate()
     }) {
@@ -666,7 +664,7 @@ fun UpdateCard() {
             IconBadge(Icons.Filled.SystemUpdate, Palette.Accent, 36)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("Update ready from your Mac", color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text("Update ready from your computer", color = Palette.Text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 Text(progress?.let { "Downloading… ${(it * 100).toInt()}%" } ?: "Version ${u.name} · ${u.size / 1024} KB",
                     color = Palette.Muted, fontSize = 12.sp)
             }

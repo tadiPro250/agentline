@@ -17,17 +17,37 @@ REVIEWS_DIR = HOME / "reviews"          # PR review drafts
 LOG_DIR = HOME / "logs"
 
 _H = Path.home()
+
+
+def find_whisper(name):
+    """whisper.cpp's program `name`: on PATH, downloaded by `agentline install` (Windows, Linux), or Homebrew's."""
+    found = shutil.which(name)
+    if found:
+        return found
+    exe = name + (".exe" if os.name == "nt" else "")
+    local = HOME / "whisper"
+    if local.is_dir():
+        for p in sorted(local.rglob(exe)):
+            return str(p)
+    for d in ("/opt/homebrew/bin", "/usr/local/bin"):
+        if Path(d, exe).exists():
+            return str(Path(d, exe))
+    return str(local / exe)
+
+
 DEFAULTS = {
     "port": 7465,                       # TCP+TLS; the phone app connects here
-    "name": None,                       # how the Mac shows up in the app; default: computer name
-    "voice": None,                      # macOS `say` voice; None = most natural installed (Siri > Premium > Enhanced)
+    "name": None,                       # how this computer shows up in the app; default: its name
+    "tts": "auto",                      # say (macOS) | sapi (Windows) | espeak (Linux) | piper (any); see audio.py
+    "piper": {"bin": None, "model": None},  # Piper neural voice: path to a .onnx voice; used when set
+    "voice": None,                      # voice name; None = most natural installed (macOS: Siri > Premium > Enhanced)
     "speech_rate": None,                # words per minute; None = the voice's own natural pace
     "turn_tone": True,                  # soft chime when it's your turn to talk
     "whisper_model": str(HOME / "models" / "ggml-small.en.bin"),
     "whisper_fallback_model": str(HOME / "models" / "ggml-base.en.bin"),
-    "whisper_bin": shutil.which("whisper-cli") or "/opt/homebrew/bin/whisper-cli",
-    "whisper_server_bin": shutil.which("whisper-server") or "/opt/homebrew/bin/whisper-server",
-    "vocabulary": "Mac, GitHub, pull request, repo, branch, commit, push, deploy, email, calendar.",
+    "whisper_bin": find_whisper("whisper-cli"),
+    "whisper_server_bin": find_whisper("whisper-server"),
+    "vocabulary": "computer, Mac, Windows, Linux, GitHub, pull request, repo, branch, commit, push, deploy, email, calendar.",
     "ring_timeout": 45,                 # seconds to ring before giving up
     "reply_start_timeout": 15,          # seconds to wait for you to start talking
     "reply_max": 120,                   # hard cap on one reply
@@ -59,7 +79,7 @@ DEFAULTS = {
         "api": None,                    # override the releases URL (tests, mirrors)
     },
     "app_build_dir": None,              # where your own app builds land; None = android/app/build/outputs/apk/release
-    "tailnet": True,                    # offer the Mac's Tailscale address to the phone when Tailscale is running
+    "tailnet": True,                    # offer the computer's Tailscale address to the phone when Tailscale is running
     "relay": {                          # your own relay (relay/relay.py) for calls from any network
         "host": None, "port": 443, "secret": None,
     },
@@ -92,19 +112,15 @@ def load():
     if not Path(cfg["whisper_model"]).exists():
         cfg["whisper_model"] = cfg["whisper_fallback_model"]
     if not cfg.get("name"):
-        try:
-            import subprocess
-            cfg["name"] = subprocess.run(["scutil", "--get", "ComputerName"], capture_output=True,
-                                         text=True).stdout.strip() or "Mac"
-        except OSError:
-            cfg["name"] = "Mac"
+        from . import system
+        cfg["name"] = system.computer_name()
     return cfg
 
 
 def save(cfg):
     HOME.mkdir(parents=True, exist_ok=True)
     tmp = CONFIG_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, indent=2) + "\n")
+    tmp.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     os.chmod(tmp, 0o600)
     tmp.replace(CONFIG_FILE)
 

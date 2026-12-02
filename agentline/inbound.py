@@ -107,7 +107,7 @@ async def _act(d, call, a, say, r):
         job = await _with_hold(d, call, asyncio.to_thread(start_job, d.cfg, request, r.get("task_title"), project))
         await d.push_state()
         if job["state"] == "failed":
-            return await say("Hmm, I couldn't start that job on the Mac. It's in the log there. Anything else?")
+            return await say("Hmm, I couldn't start that job on the computer. It's in the log there. Anything else?")
         return await say(text)
     if act == "save":
         notes.add(r.get("note_title") or "Note", r.get("note_body") or text, "call")
@@ -115,7 +115,7 @@ async def _act(d, call, a, say, r):
         return await say(text)
     if act == "prs":
         if not d.cfg["prs"].get("enabled"):
-            return await say("Pull request reviews aren't turned on for this Mac. You can switch them on in the app's "
+            return await say("Pull request reviews aren't turned on for this computer. You can switch them on in the app's "
                              "settings. Anything else?")
         msg = await asyncio.to_thread(prs.start_batch, d.cfg, "you asked on a call")
         await d.push_state()
@@ -187,7 +187,7 @@ async def converse_basic(d, call, first=None):
 async def _basic_task(d, call, say, text):
     projects = tasks.discover_projects(d.cfg)
     found = tasks.match_project(text, projects)
-    where = f"for {re.sub(r'[-_]+', ' ', found[0])}" if found else "on your Mac"
+    where = f"for {re.sub(r'[-_]+', ' ', found[0])}" if found else "on your computer"
     for _ in range(2):
         text = text.strip().rstrip(".!?")
         answer = await say(f"Okay, {where}: {text}. Should I start?")
@@ -195,7 +195,7 @@ async def _basic_task(d, call, say, text):
             job = await asyncio.to_thread(start_job, d.cfg, text, None, found[0] if found else "")
             await d.push_state()
             if job["state"] == "failed":
-                return await say("Hmm, I couldn't start that job. It's logged on the Mac. Anything else?")
+                return await say("Hmm, I couldn't start that job. It's logged on the computer. Anything else?")
             return await say("On it. I'll call you when it's done, or if I need you. Anything else?")
         if answer and len(answer.split()) > 4 and not YES.search(answer):
             text = answer                       # they restated it

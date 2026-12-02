@@ -1,0 +1,92 @@
+name: test
+
+on:
+  push:
+    branches: [main, cross-platform-ios]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  e2e:
+    name: e2e (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      AGENTLINE_MODELS: ${{ github.workspace }}/models
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Speech model (cached)
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: whisper-base-en-v1
+      - name: Download the speech model
+        shell: bash
+        run: |
+          mkdir -p models
+          [ -f models/ggml-base.en.bin ] || curl -sSL -o models/ggml-base.en.bin \
+            https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+
+      - name: Voices (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng
+      - name: whisper.cpp (macOS, Homebrew)
+        if: runner.os == 'macOS'
+        run: brew install whisper-cpp
+      - name: whisper.cpp (Windows, Linux) with the installer's own download
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          python -c "from agentline import cli, config; from pathlib import Path; print(cli._install_whisper()); \
+            print(Path(config.find_whisper('whisper-cli')).parent)" | tee whisper.txt
+          tail -1 whisper.txt >> "$GITHUB_PATH"
+
+      - name: Platform layer
+        shell: bash
+        run: |
+          python -c "from agentline import system, audio, config; audio.configure(config.load()); \
+            print(system.NAME, system.computer_name(), system.lan_ips()); \
+            print(audio.engine(), [v['name'] for v in audio.voices()][:5])"
+
+      - name: End-to-end tests
+        shell: bash
+        run: python tests/e2e.py
+
+  ios:
+    name: iPhone app builds
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build for a device and for the Simulator (unsigned)
+        working-directory: ios
+        run: |
+          xcodebuild -project AgentLine.xcodeproj -scheme AgentLine -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO build | tail -3
+          xcodebuild -project AgentLine.xcodeproj -scheme AgentLine -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build | tail -3
+
+  android:
+    name: Android app builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Build the debug APK (with the Android SDK that comes on the runner)
+        working-directory: android
+        run: |
+          echo "sdk.dir=${ANDROID_HOME:-$ANDROID_SDK_ROOT}" > local.properties
+          ./gradlew --no-daemon assembleDebug

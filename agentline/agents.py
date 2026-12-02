@@ -91,16 +91,10 @@ def settings(cfg):
 def resolve_bin(name):
     if not name:
         return ""
-    if "/" in name:
+    from . import system
+    if system.is_path(name):
         return os.path.expanduser(name)
-    found = shutil.which(name)
-    if found:
-        return found
-    for d in (Path.home() / ".local" / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin"),
-              Path.home() / ".npm-global" / "bin", Path.home() / ".bun" / "bin"):
-        if (d / name).exists():
-            return str(d / name)
-    return name
+    return system.which(name) or name
 
 
 def name(cfg):
@@ -291,13 +285,29 @@ def start_job(cfg, prompt, cwd, title, job_id):
     prompt_file.write_text(prompt)
     cmd = fill(s["job_cmd"], bin=s["bin"], model=s.get("job_model") or "", schema_file="", out_file=str(out_file),
                cwd=cwd, title=title)
-    wrapper = '"$@" < "$AL_PROMPT" > "$AL_LOG" 2>&1; echo $? > "$AL_RC"'
-    env = dict(os.environ, AL_PROMPT=str(prompt_file), AL_LOG=str(log_file), AL_RC=str(rc_file),
-               AGENTLINE_JOB=job_id)
-    p = subprocess.Popen(["/bin/sh", "-c", wrapper, "agentline-job", *cmd], cwd=cwd, env=env,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+    from . import config, system
+    env = dict(os.environ, AGENTLINE_JOB=job_id)
+    runner = system.python_argv() + [str(config.REPO / "bin" / "agentline"), "job-run", str(prompt_file),
+                                     str(log_file), str(rc_file), "--", *cmd]
+    p = subprocess.Popen(runner, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, **system.detached())
     return p.pid
+
+
+def job_run(argv):
+    """`agentline job-run <prompt> <log> <rc> -- <command…>`: run one job, prompt on stdin, record its exit code.
+    (A tiny wrapper in Python, so it works the same on every OS.)"""
+    prompt, log, rc = argv[:3]
+    cmd = argv[argv.index("--") + 1:]
+    try:
+        with open(prompt, "rb") as i, open(log, "wb") as o:
+            code = subprocess.call(cmd, stdin=i, stdout=o, stderr=subprocess.STDOUT)
+    except OSError as e:
+        with open(log, "a", encoding="utf-8") as o:
+            o.write(f"could not start the job: {e}\n")
+        code = 127
+    Path(rc).write_text(f"{code}\n")
+    return 0
 
 
 def job_state(job_id, pid):
@@ -313,20 +323,18 @@ def job_state(job_id, pid):
             final = log.read_text(errors="replace")[-3000:] if log.exists() else ""
         return ("done" if rc == "0" else "failed"), final.strip()
     if pid:
-        try:
-            os.kill(int(pid), 0)
+        from . import system
+        if system.pid_alive(pid):
             return "running", ""
-        except (OSError, ValueError):
-            return "failed", "The job stopped without finishing (the computer may have restarted)."
+        if rc_file.exists():                       # it finished between the two checks
+            return job_state(job_id, None)
+        return "failed", "The job stopped without finishing (the computer may have restarted)."
     return "running", ""
 
 
 def stop_job(pid):
-    try:
-        os.killpg(int(pid), signal.SIGTERM)
-        return True
-    except (OSError, ValueError):
-        return False
+    from . import system
+    return system.kill_tree(pid)
 
 
 # ---------------------------------------------------------------- doctor

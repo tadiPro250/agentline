@@ -10,3 +10,9 @@ android/keystore.properties
 *.jks
 *.keystore
 dist/
+ios/build/
+xcuserdata/
+*.xcuserstate
+DerivedData/
+AuthKey_*.p8
+.DS_Store

@@ -22,7 +22,7 @@ class Prefs(ctx: Context) {
     var macName: String?
         get() = p.getString("mac", null)
         set(v) = p.edit().putString("mac", v).apply()
-    var serviceName: String?          // mDNS name, to find the Mac again if its address changes
+    var serviceName: String?          // mDNS name, to find the computer again if its address changes
         get() = p.getString("svc", null)
         set(v) = p.edit().putString("svc", v).apply()
     val deviceId: String

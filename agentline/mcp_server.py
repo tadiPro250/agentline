@@ -90,7 +90,7 @@ TOOLS = [
         "name": "save_result",
         "description": (
             "Save something the user will want to read later (findings, a list, a summary, a draft) to their phone: it "
-            "appears in the AgentLine app's Saved tab and as a Markdown file on the Mac. Use it for results of jobs "
+            "appears in the AgentLine app's Saved tab and as a Markdown file on the computer. Use it for results of jobs "
             "they phoned in. Write the body in Markdown; it is read, not spoken."),
         "inputSchema": {
             "type": "object",
@@ -238,6 +238,7 @@ def main(argv=()):
                     "content": [{"type": "text", "text": f"agentline error: {e}"}], "isError": True}})
 
     try:
+        sys.stdout.reconfigure(newline="\n")           # Windows: no \r\n in the JSON-RPC stream
         for raw in sys.stdin:
             raw = raw.strip()
             if not raw:

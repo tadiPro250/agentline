@@ -33,7 +33,7 @@ class LineService : Service() {
             s.use {
                 val fp = pin.seen ?: error("no certificate")
                 val out = s.outputStream
-                out.write(Protocol.json(JSONObject().put("t", "pair").put("proof", Protocol.pairProof(code, fp))
+                out.write(Protocol.json(JSONObject().put("t", "pair").put("platform", "android").put("proof", Protocol.pairProof(code, fp))
                     .put("device", "${Build.MANUFACTURER} ${Build.MODEL}").put("id", prefs.deviceId)))
                 out.flush()
                 val (_, payload) = Protocol.read(DataInputStream(s.inputStream))
@@ -149,12 +149,12 @@ class LineService : Service() {
                 for ((name, open) in routes) {
                     try { opened = open() to name; break } catch (e: Exception) { if (first == null) first = e }
                 }
-                val (s, via) = opened ?: throw (first ?: java.io.IOException("no route to the Mac"))
+                val (s, via) = opened ?: throw (first ?: java.io.IOException("no route to the computer"))
                 LineHub.via.value = via
                 s.soTimeout = 75_000
                 socket = s
                 out = s.outputStream
-                send(JSONObject().put("t", "hello").put("id", prefs.deviceId).put("token", prefs.token))
+                send(JSONObject().put("t", "hello").put("platform", "android").put("id", prefs.deviceId).put("token", prefs.token))
                 lastPong = System.currentTimeMillis()
                 readLoop(s)
             } catch (e: Exception) {
@@ -253,7 +253,7 @@ class LineService : Service() {
             "denied" -> {
                 prefs.clearPairing()
                 setConn(Conn.UNPAIRED)
-                LineHub.toast.tryEmit("The Mac no longer recognises this phone. Pair again.")
+                LineHub.toast.tryEmit("The computer no longer recognises this phone. Pair again.")
                 runCatching { socket?.close() }
             }
             "state" -> {
@@ -310,7 +310,7 @@ class LineService : Service() {
 
     fun dial() {
         VoicePreview.stop()
-        if (LineHub.conn.value != Conn.ONLINE) { LineHub.toast.tryEmit("Not connected to your Mac"); return }
+        if (LineHub.conn.value != Conn.ONLINE) { LineHub.toast.tryEmit("Not connected to your computer"); return }
         if (LineHub.call.value.phase != Phase.NONE) return
         LineHub.call.value = CallUi(phase = Phase.DIALING, subtitle = "Calling ${LineHub.agent.value}", status = "connecting")
         send(JSONObject().put("t", "dial"))
@@ -388,14 +388,14 @@ class LineService : Service() {
         val cur = LineHub.preview.value
         VoicePreview.stop()
         if (cur != null && cur.voice == name) return
-        if (LineHub.conn.value != Conn.ONLINE) { LineHub.toast.tryEmit("Not connected to your Mac"); return }
+        if (LineHub.conn.value != Conn.ONLINE) { LineHub.toast.tryEmit("Not connected to your computer"); return }
         val asked = Preview(name)
         LineHub.preview.value = asked
         send(JSONObject().put("t", "voice_sample").put("voice", name ?: JSONObject.NULL))
-        main.postDelayed({                             // the Mac didn't answer (offline, or an older daemon)
+        main.postDelayed({                             // the computer didn't answer (offline, or an older daemon)
             if (LineHub.preview.value === asked) {
                 LineHub.preview.value = null
-                LineHub.toast.tryEmit("Your Mac didn't send a sample. Update agentline on the Mac and try again.")
+                LineHub.toast.tryEmit("Your computer didn't send a sample. Update agentline on the computer and try again.")
             }
         }, 15_000)
     }

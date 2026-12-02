@@ -65,7 +65,7 @@ def latest():
 async def send_apk(conn):
     info = latest()
     if not info:
-        await conn.send("J", {"t": "toast", "text": "No app build found on the Mac."})
+        await conn.send("J", {"t": "toast", "text": "No app build found on the computer."})
         return
     apk, _ = _source()
     data = apk.read_bytes()

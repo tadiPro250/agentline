@@ -14,6 +14,9 @@ import tempfile
 import time
 from pathlib import Path
 
+if hasattr(sys.stdout, "reconfigure"):        # Windows consoles default to a legacy code page
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 ROOT = Path(__file__).resolve().parent.parent
 TMP = Path(tempfile.mkdtemp(prefix="agentline-e2e-"))
 os.environ["AGENTLINE_HOME"] = str(TMP)
@@ -21,6 +24,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 from agentline import agents, audio, config, proto, tailnet  # noqa: E402
+from fake_apns import FakeAPNs  # noqa: E402
 from fake_phone import FakePhone  # noqa: E402
 
 # This Mac's real Tailscale address, if it has one: the tailnet scenario then dials it for real.
@@ -31,12 +35,26 @@ PORT = 7466
 RELAY_PORT = 7471
 RELAY_SECRET = "test-relay-secret-0123456789abcdef"
 RELEASES_PORT = 7472
+APNS_PORT = 7473
+APNS = {}               # the stand-in for Apple's push service, and the push key the computer signs with
 RELEASE = {}            # what the stand-in GitHub serves: path -> bytes
 PROCS = []
 BIN = ROOT / "bin" / "agentline"
 MODELS = Path(os.environ.get("AGENTLINE_MODELS", Path.home() / ".agentline" / "models"))
 RESULTS = {}
-VOICE = "Rishi"
+VOICE = "Rishi" if sys.platform == "darwin" else None      # the test caller's voice; elsewhere the default
+
+
+def _test_voice():
+    """A voice to pick in the settings test: Samantha on macOS, else the second installed one (not the default)."""
+    audio.configure(config.load())
+    names = [v["name"] for v in audio.voices()]
+    if "Samantha" in names:
+        return "Samantha"
+    return names[1] if len(names) > 1 else (names[0] if names else "none")
+
+
+TEST_VOICE = _test_voice()
 
 
 def check(name, ok, detail=""):
@@ -48,31 +66,72 @@ def voice(text):
     return audio.speak(text, voice=VOICE).tobytes()
 
 
+TOOLS = {}
+
+
+def tool(name, code):
+    """A stand-in command-line tool written in Python: a shell launcher on macOS/Linux; on Windows a real .exe
+    launcher (as pip makes for console scripts), so arguments with newlines arrive intact like with real CLIs."""
+    (TMP / "bin" / f"tool_{name}.py").write_text(code)
+    if os.name == "nt":
+        from pip._vendor.distlib.scripts import ScriptMaker
+        m = ScriptMaker(None, str(TMP / "bin"))
+        m.executable = sys.executable
+        m.variants = {""}
+        m.make(f"{name} = tool_{name}:main")
+        TOOLS[name] = str(TMP / "bin" / f"{name}.exe")
+    else:
+        launcher = TMP / "bin" / name
+        launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{TMP / "bin" / f"tool_{name}.py"}" "$@"\n')
+        (TMP / "bin" / f"tool_{name}.py").write_text(code + "\nimport sys\nsys.exit(main())\n")
+        os.chmod(launcher, 0o755)
+        TOOLS[name] = str(launcher)
+    return TOOLS[name]
+
+
 def setup_env():
     (TMP / "bin").mkdir()
-    (TMP / "bin" / "claude").write_text(f"""#!/bin/sh
-if [ "$1" = "agents" ]; then echo '[]'; exit 0; fi
-if [ "$1" = "-p" ]; then exec python3 "{ROOT / 'tests' / 'fake_brain.py'}" "$@"; fi
-python3 -c 'import json,sys,os; open("{TMP}/claude-calls.jsonl","a").write(json.dumps({{"cwd":os.getcwd(),"args":sys.argv[1:]}})+"\\n")' "$@"
-echo "Started background session 1a2b3c4d"
+    os.environ["PYTHONPATH"] = str(TMP / "bin")   # the Windows .exe stand-ins import their tool_*.py from there
+    tool("claude", f"""
+import json, os, subprocess, sys
+def main():
+    a = sys.argv[1:]
+    if a[:1] == ["agents"]:
+        print("[]")
+        return 0
+    if a[:1] == ["-p"]:
+        return subprocess.call([sys.executable, {str(ROOT / 'tests' / 'fake_brain.py')!r}, *a])
+    with open({str(TMP / 'claude-calls.jsonl')!r}, "a") as f:
+        f.write(json.dumps({{"cwd": os.getcwd(), "args": a}}) + "\\n")
+    print("Started background session 1a2b3c4d")
+    return 0
 """)
-    (TMP / "bin" / "gh").write_text("""#!/bin/sh
-cat <<'JSON'
-[{"number":815,"title":"test(sync): cover offline edits","url":"https://github.com/acme/notes-app/pull/815","repository":{"nameWithOwner":"acme/notes-app"},"author":{"login":"alex"},"updatedAt":"2026-11-29T10:00:00Z","isDraft":false},
- {"number":816,"title":"fix(ui): keep the cursor after autosave","url":"https://github.com/acme/notes-app/pull/816","repository":{"nameWithOwner":"acme/notes-app"},"author":{"login":"sam"},"updatedAt":"2026-11-29T11:00:00Z","isDraft":false}]
-JSON
+    tool("gh", "def main():\n    print(open(" + repr(str(TMP / "gh.json")) + ").read())\n")
+    (TMP / "gh.json").write_text(json.dumps([
+        {"number": 815, "title": "test(sync): cover offline edits", "url": "https://github.com/acme/notes-app/pull/815",
+         "repository": {"nameWithOwner": "acme/notes-app"}, "author": {"login": "alex"},
+         "updatedAt": "2026-11-29T10:00:00Z", "isDraft": False},
+        {"number": 816, "title": "fix(ui): keep the cursor after autosave",
+         "url": "https://github.com/acme/notes-app/pull/816", "repository": {"nameWithOwner": "acme/notes-app"},
+         "author": {"login": "sam"}, "updatedAt": "2026-11-29T11:00:00Z", "isDraft": False}]))
+    tool("tailscale", f"""
+import sys
+def main():
+    if sys.argv[1:2] == ["ip"]:
+        print({TAILNET_IP!r})
 """)
-    (TMP / "bin" / "tailscale").write_text(f'#!/bin/sh\n[ "$1" = "ip" ] && echo {TAILNET_IP}\n')
     for kind in ("codex", "gemini"):
-        (TMP / "bin" / kind).write_text(f'#!/bin/sh\nexec "{sys.executable}" "{ROOT / "tests" / "fake_agent.py"}" {kind} "$@"\n')
-    for f in ("claude", "gh", "tailscale", "codex", "gemini"):
-        os.chmod(TMP / "bin" / f, 0o755)
+        tool(kind, f"""
+import subprocess, sys
+def main():
+    return subprocess.call([sys.executable, {str(ROOT / 'tests' / 'fake_agent.py')!r}, {kind!r}, *sys.argv[1:]])
+""")
     for proj in ("garden-bot", "notesApp", "trip-planner"):   # stand-in projects
         (TMP / "projects" / proj / ".git").mkdir(parents=True)
     (TMP / "projects" / "notesApp" / ".git" / "config").write_text(
         '[remote "origin"]\n\turl = https://github.com/acme/notes-app.git\n')
     cfg = config.load()
-    cfg["agent"] = dict(cfg["agent"], preset="claude", bin=str(TMP / "bin" / "claude"))
+    cfg["agent"] = dict(cfg["agent"], preset="claude", bin=TOOLS["claude"])
     cfg.update(port=PORT, name="Test Mac", reply_start_timeout=4,
                whisper_model=str(MODELS / "ggml-small.en.bin"), whisper_fallback_model=str(MODELS / "ggml-base.en.bin"),
                project_roots=[str(TMP / "projects")], workspace=str(TMP / "workspace"))
@@ -80,16 +139,26 @@ JSON
     cfg["relay"] = {"host": "127.0.0.1", "port": RELAY_PORT, "secret": RELAY_SECRET}
     cfg["updates"] = {"check": False, "repo": "x/y", "api": f"http://127.0.0.1:{RELEASES_PORT}/releases/latest"}
     cfg["app_build_dir"] = str(TMP / "no-local-build")
+    from agentline import ecc
+    cert, key = ecc.self_signed("127.0.0.1")
+    (TMP / "apns-cert.pem").write_text(cert)
+    (TMP / "apns-key.pem").write_text(key)
+    APNS["push_key"] = ecc.self_signed("push")[1]
+    (TMP / "AuthKey_TESTKEY123.p8").write_text(APNS["push_key"])
+    cfg["iphone_push"] = {"key_id": "TESTKEY123", "team_id": "TEAM123456",
+                          "key_file": str(TMP / "AuthKey_TESTKEY123.p8")}
     config.save(cfg)
-    env = dict(os.environ, PATH=f"{TMP / 'bin'}:{os.environ['PATH']}")
+    env = dict(os.environ, PATH=f"{TMP / 'bin'}{os.pathsep}{os.environ['PATH']}",
+               PYTHONPATH=str(TMP / "bin"),      # the Windows .exe stand-ins import their tool_*.py from there
+               AGENTLINE_APNS_HOST=f"127.0.0.1:{APNS_PORT}", AGENTLINE_APNS_CA=str(TMP / "apns-cert.pem"))
     relay = subprocess.Popen([sys.executable, str(ROOT / "relay" / "relay.py"), "--port", str(RELAY_PORT),
                               "--host", "127.0.0.1"], env=dict(env, RELAY_SECRET=RELAY_SECRET),
                              stdout=open(TMP / "relay.log", "w"), stderr=subprocess.STDOUT)
     PROCS.append(relay)
     daemon = subprocess.Popen([sys.executable, str(BIN), "daemon"], env=env, stdout=open(TMP / "daemon.log", "w"),
                               stderr=subprocess.STDOUT)
-    for _ in range(200):
-        if proto.SOCK.exists():
+    for _ in range(300):
+        if proto.api_ready():
             break
         time.sleep(0.1)
     return daemon, env
@@ -285,17 +354,17 @@ def scenario_hook_detection():
 async def scenario_settings(ph):
     print("\n[7] Settings from the app")
     ph.states.clear()
-    await ph.send({"t": "set_voice", "voice": "Samantha"})
+    await ph.send({"t": "set_voice", "voice": TEST_VOICE})
     await ph.send({"t": "set_prs", "on": False})
     note = json.loads(config.NOTES_FILE.read_text())[-1]
     await ph.send({"t": "delete_note", "id": note["id"]})
     await asyncio.sleep(1.5)
     saved = json.loads(config.CONFIG_FILE.read_text())
-    check("voice and PR choices saved to config", saved.get("voice") == "Samantha"
+    check("voice and PR choices saved to config", saved.get("voice") == TEST_VOICE
           and saved["prs"]["enabled"] is False and saved["prs"].get("batch_min") == 10)
     st = ph.states[-1] if ph.states else {}
-    check("state reports the chosen voice and the options", st.get("voice", {}).get("current") == "Samantha"
-          and any(v["name"] == "Samantha" for v in st.get("voice", {}).get("options", [])))
+    check("state reports the chosen voice and the options", st.get("voice", {}).get("current") == TEST_VOICE
+          and any(v["name"] == TEST_VOICE for v in st.get("voice", {}).get("options", [])))
     check("deleted note is gone (and its file)", all(n["id"] != note["id"] for n in st.get("notes", []))
           and not Path(note["file"]).exists())
     await ph.send({"t": "set_voice", "voice": None})
@@ -303,18 +372,18 @@ async def scenario_settings(ph):
 
     ph.samples.clear()
     ph.sample_msgs.clear()
-    await ph.send({"t": "voice_sample", "voice": "Samantha"})
+    await ph.send({"t": "voice_sample", "voice": TEST_VOICE})
     for _ in range(100):
         if ph.samples:
             break
         await asyncio.sleep(0.1)
     pcm = ph.samples[0] if ph.samples else b""
     check("voice preview: the app gets a playable sample in that voice",
-          ph.sample_msgs and ph.sample_msgs[0]["voice"] == "Samantha" and ph.sample_msgs[0]["ok"]
+          ph.sample_msgs and ph.sample_msgs[0]["voice"] == TEST_VOICE and ph.sample_msgs[0]["ok"]
           and 3 < len(pcm) / 32000 < 20 and "flights" in transcribe(pcm).lower(),
           f"{ph.sample_msgs} {len(pcm)} bytes")
     t0 = time.time()
-    await ph.send({"t": "voice_sample", "voice": "Samantha"})
+    await ph.send({"t": "voice_sample", "voice": TEST_VOICE})
     for _ in range(100):
         if len(ph.samples) > 1:
             break
@@ -398,7 +467,7 @@ async def scenario_other_agents(ph):
     from agentline import brain, tasks
     base = config.load()
     for kind in ("codex", "gemini"):
-        cfg = dict(base, agent={"preset": kind, "bin": str(TMP / "bin" / kind)})
+        cfg = dict(base, agent={"preset": kind, "bin": TOOLS[kind]})
         check(f"{kind}: preset is usable and named", agents.available(cfg) and agents.name(cfg) == kind.title())
         a = brain.Assistant(cfg)
         a.heard("Hi there, can you hear me?")
@@ -416,11 +485,11 @@ async def scenario_other_agents(ph):
                                          "print('thinking... {\"say\": \"custom works\", \"action\": \"none\"}')"]})
     r = await agents.run_structured(cfg, "talk", "sys", "prompt", {"type": "object"})
     check("custom: any command that prints JSON works", r["say"] == "custom works" and agents.name(cfg) == "Robo")
-    ok, secs, detail = await agents.selftest(dict(base, agent={"preset": "codex", "bin": str(TMP / "bin" / "codex")}))
+    ok, secs, detail = await agents.selftest(dict(base, agent={"preset": "codex", "bin": TOOLS["codex"]}))
     check("agent self-test (doctor) passes against a working agent", ok, detail)
 
     # a headless job: launched, tracked across processes, finished; the daemon saves its result to the phone
-    cfg = dict(base, agent={"preset": "codex", "bin": str(TMP / "bin" / "codex")})
+    cfg = dict(base, agent={"preset": "codex", "bin": TOOLS["codex"]})
     ph.toasts = []
     job = await asyncio.to_thread(tasks.launch, cfg, "add a wiring section to the README", "garden-bot",
                                   str(TMP / "projects" / "garden-bot"), None, "task", "☎ Wiring section")
@@ -477,7 +546,7 @@ def publish(version, code, apk, sha=None):
 
 
 async def scenario_updates(ph):
-    print("\n[12] Updates: a new release reaches the Mac and, over the line, the phone app")
+    print("\n[12] Updates: a new release reaches the computer and, over the line, the phone app")
     import hashlib
     from agentline import __version__, updates
     serve_releases()
@@ -515,6 +584,68 @@ async def scenario_updates(ph):
     p.close()
 
 
+async def scenario_iphone_push(ph):
+    print("\n[13] iPhone with the app closed: the computer rings it through an Apple VoIP push")
+    import base64
+    from agentline import ecc
+    from agentline.line import PhoneError, one_shot
+    ph.close()
+    iphone = FakePhone("127.0.0.1", PORT)
+    iphone.platform = "ios"
+    iphone.push = {"token": "ab" * 32, "topic": "io.example.agentline.voip", "env": "sandbox"}
+    check("an iPhone pairs", (await iphone.pair(proto.api("pair")["code"])).get("t") == "paired")
+    await iphone.connect()
+    await asyncio.wait_for(iphone.welcome.wait(), 5)
+    dev = json.loads(config.DEVICES_FILE.read_text())[iphone.id]
+    check("the computer keeps the iPhone's platform and push token",
+          dev.get("platform") == "ios" and dev.get("push") == iphone.push, str(dev.get("push")))
+    check("an iPhone isn't offered the Android app, and learns the computer's OS",
+          iphone.welcome_msg.get("app") is None and bool(iphone.welcome_msg.get("os")))
+
+    async def offline():
+        iphone.close()
+        for _ in range(100):
+            if not proto.api("status")["phone_connected"]:
+                return
+            await asyncio.sleep(0.1)
+    await offline()                                  # iOS suspends the app: the line drops
+
+    call = asyncio.create_task(asyncio.to_thread(one_shot, "Did the push wake you up?", True, "push test"))
+    req = await asyncio.wait_for(APNS["server"].requests.get(), 15)
+    h, body = req["headers"], req["body"]
+    check("it's a VoIP push to the app's topic, sent right away",
+          h.get("apns-push-type") == "voip" and h.get("apns-topic") == iphone.push["topic"]
+          and h.get("apns-priority") == "10" and req["token"] == iphone.push["token"], str(h))
+    check("the push carries the call and who's calling", body.get("caller") == "Claude" and bool(body.get("call")))
+    jwt = h.get("authorization", " ").split()[-1].split(".")
+    unb64 = lambda x: base64.urlsafe_b64decode(x + "=" * (-len(x) % 4))      # noqa: E731
+    sig = unb64(jwt[2]) if len(jwt) == 3 else b""
+    pub = ecc.mul(ecc.private_key_from_pem(APNS["push_key"]))
+    check("signed with your key (ES256 token for your Key ID and Team ID)",
+          len(sig) == 64 and ecc.verify(pub, f"{jwt[0]}.{jwt[1]}".encode(),
+                                        (int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:], "big")))
+          and json.loads(unb64(jwt[0])).get("kid") == "TESTKEY123" and json.loads(unb64(jwt[1])).get("iss") == "TEAM123456")
+    woken = FakePhone("127.0.0.1", PORT, voice_lines=[voice("Yes, the push woke me up.")])
+    woken.id, woken.token, woken.fp, woken.platform, woken.push = (iphone.id, iphone.token, iphone.fp, "ios",
+                                                                   iphone.push)
+    await woken.connect()                            # iOS woke the app: it connects back while CallKit rings
+    reply = await call
+    check("the woken iPhone gets that same call and the conversation works",
+          bool(woken.rings) and woken.rings[0]["call"] == body.get("call") and "woke" in (reply or "").lower(),
+          str(reply))
+    iphone = woken
+    await offline()
+
+    APNS["server"].reasons[iphone.push["token"]] = "BadDeviceToken"      # e.g. the app was deleted
+    try:
+        await asyncio.to_thread(one_shot, "Are you there?", True, "dead token")
+        check("an unreachable iPhone fails the call", False)
+    except PhoneError as e:
+        check("an unreachable iPhone fails the call cleanly", "iPhone" in str(e), str(e))
+    check("a push token Apple rejects is forgotten",
+          not json.loads(config.DEVICES_FILE.read_text())[iphone.id].get("push"))
+
+
 def scenario_install_targets():
     print("\n[11] Install: phone tools + skill for Codex, Gemini CLI and Antigravity (throwaway home folder)")
     home = TMP / "home"
@@ -522,7 +653,7 @@ def scenario_install_targets():
     (home / ".codex").mkdir(parents=True)
     (home / ".codex" / "config.toml").write_text('model = "gpt-5"\n\n[mcp_servers.phone]\ncommand = "old"\n\n'
                                                  '[mcp_servers.other]\ncommand = "keep-me"\n')
-    env = dict(os.environ, HOME=str(home))
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
     env.pop("CODEX_HOME", None)
     code = ("import sys; from agentline import cli\n"
             "for t in ('codex', 'gemini', 'antigravity'): print(cli._register(t, remove=sys.argv[1] == 'rm'))")
@@ -547,6 +678,8 @@ def scenario_install_targets():
 
 async def main():
     daemon, env = setup_env()
+    APNS["server"] = FakeAPNs(TMP / "apns-cert.pem", TMP / "apns-key.pem")
+    await APNS["server"].start(APNS_PORT)
     ph = None
     try:
         scenario_hook_detection()
@@ -554,7 +687,7 @@ async def main():
         ph = await scenario_pairing()
         for sc in (scenario_outgoing, scenario_decline, scenario_inbound, scenario_inbound_prs, scenario_fallback,
                    scenario_settings, scenario_relay, scenario_tailnet, scenario_other_agents,
-                   scenario_updates):
+                   scenario_updates, scenario_iphone_push):
             try:
                 await sc(ph)
             except Exception as e:

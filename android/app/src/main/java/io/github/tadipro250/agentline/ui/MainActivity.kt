@@ -160,7 +160,7 @@ private fun PairScreen(presetHost: String?, presetPort: Int, presetCode: String?
         val target = chosen ?: manual.trim().takeIf { it.isNotEmpty() }?.let {
             val parts = it.split(":"); FoundMac(parts[0], parts[0], parts.getOrNull(1)?.toIntOrNull() ?: Protocol.DEFAULT_PORT)
         }
-        if (target == null || code.length != 8) { error = "Pick your Mac and enter the 8-digit code"; return }
+        if (target == null || code.length != 8) { error = "Pick your computer and enter the 8-digit code"; return }
         busy = true; error = null
         scope.launch {
             val r = withContext(Dispatchers.IO) {
@@ -168,7 +168,7 @@ private fun PairScreen(presetHost: String?, presetPort: Int, presetCode: String?
             }
             busy = false
             r.onSuccess { (mac, safety) -> success = "Paired with $mac\nSafety code $safety"; LineHub.service?.reconnectNow() }
-                .onFailure { error = it.message ?: "Couldn't reach the Mac" }
+                .onFailure { error = it.message ?: "Couldn't reach the computer" }
         }
     }
     LaunchedEffect(Unit) { if (presetHost != null && presetCode?.length == 8) doPair() }
@@ -179,12 +179,12 @@ private fun PairScreen(presetHost: String?, presetPort: Int, presetCode: String?
                 Orb(64.dp)
                 Text("AgentLine", color = Palette.Text, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
-                Text("Call your AI agent on your Mac from anywhere, and let it call you back. Private: just your phone and your Mac.",
+                Text("Call your AI agent on your computer from anywhere, and let it call you back. Private: just your phone and your computer.",
                     color = Palette.Muted, fontSize = 15.sp, lineHeight = 21.sp)
             }
         }
-        item { SectionTitle("1  ·  On your Mac, run  agentline pair") }
-        item { SectionTitle("2  ·  Pick your Mac") }
+        item { SectionTitle("1  ·  On your computer, run  agentline pair") }
+        item { SectionTitle("2  ·  Pick your computer") }
         if (found.isEmpty()) item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Palette.Muted)
@@ -256,7 +256,7 @@ internal fun SetupWarnings(refresh: Int, onFix: () -> Unit) {
             add("Allow the microphone so your agent can hear you" to Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.parse("package:${ctx.packageName}")))
         if (android.os.Build.VERSION.SDK_INT >= 36 && ctx.checkSelfPermission(LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED)
-            add("Allow local network access so the phone can reach your Mac" to Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            add("Allow local network access so the phone can reach your computer" to Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.parse("package:${ctx.packageName}")))
         if (!nm.areNotificationsEnabled())
             add("Allow notifications so calls can ring" to Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)

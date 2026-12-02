@@ -5,10 +5,12 @@
     python3 scripts/release.py 1.2.0 --notes-file notes.md
     python3 scripts/release.py 1.2.0 --dry-run          (build and check, publish nothing)
 
-It bumps the version (agentline/__init__.py, and the app's versionName + versionCode), builds the APK signed
+It bumps the version (agentline/__init__.py, the Android app's versionName + versionCode, and the iPhone app's
+MARKETING_VERSION + CURRENT_PROJECT_VERSION), builds the APK signed
 with the release key, checks the signature, then commits, tags, pushes and creates the GitHub release with two
-assets: agentline.apk and agentline.json (version + SHA-256). Every user's Mac picks the release up within
-12 hours; the phone app updates over the line and the Mac is told to run `agentline update`.
+assets: agentline.apk and agentline.json (version + SHA-256). Every user's computer picks the release up within
+12 hours; the Android app updates over the line and the computer is told to run `agentline update`. iPhone users
+update by running the app from Xcode again.
 
 Needs: a clean main branch, android/keystore.properties (the release key, never committed), JDK 17+, the
 Android SDK, and `gh` signed in.
@@ -27,6 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 GRADLE = ROOT / "android" / "app" / "build.gradle.kts"
 INIT = ROOT / "agentline" / "__init__.py"
+PBXPROJ = ROOT / "ios" / "AgentLine.xcodeproj" / "project.pbxproj"
 APK = ROOT / "android" / "app" / "build" / "outputs" / "apk" / "release" / "app-release.apk"
 DIST = ROOT / "dist"
 # SHA-256 of the release signing certificate. Every release must match it, or installed apps can't update.
@@ -96,6 +99,10 @@ def main():
     g = re.sub(r"versionCode = \d+", f"versionCode = {code}", g)
     g = re.sub(r'versionName = "[^"]+"', f'versionName = "{a.version}"', g)
     GRADLE.write_text(g)
+    x = PBXPROJ.read_text()
+    x = re.sub(r"MARKETING_VERSION = [^;]+;", f"MARKETING_VERSION = {a.version};", x)
+    x = re.sub(r"CURRENT_PROJECT_VERSION = \d+;", f"CURRENT_PROJECT_VERSION = {code};", x)
+    PBXPROJ.write_text(x)
 
     print("building the app…")
     env = dict(os.environ)
@@ -120,7 +127,7 @@ def main():
     print(f"✓ dist/agentline.apk ({len(data) // 1024} KB, versionCode {code})")
 
     if a.dry_run:
-        run("git", "checkout", "--", str(INIT), str(GRADLE))
+        run("git", "checkout", "--", str(INIT), str(GRADLE), str(PBXPROJ))
         print("dry run: nothing committed or published (version bump undone)")
         return
     print("publishing…")
@@ -129,10 +136,11 @@ def main():
     run("git", "push", "-q", "origin", "main", f"v{a.version}")
     run("gh", "release", "create", f"v{a.version}", DIST / "agentline.apk", DIST / "agentline.json",
         "--title", f"AgentLine {a.version}", "--notes",
-        notes + "\n\n**Update:** on your Mac run `agentline update`. The phone app then offers its update over the "
-        "line (Home → Update). New install: see the README.\n\n"
+        notes + "\n\n**Update:** on your computer run `agentline update`. The Android app then offers its update "
+        "over the line (Home → Update). iPhone: `git pull`, then run the app from Xcode again. New install: see the "
+        "README.\n\n"
         f"APK signing certificate SHA-256: {RELEASE_CERT}")
-    print(f"✓ released {a.version}. Macs pick it up within 12 hours (or now, with: agentline update)")
+    print(f"✓ released {a.version}. Computers pick it up within 12 hours (or now, with: agentline update)")
 
 
 if __name__ == "__main__":

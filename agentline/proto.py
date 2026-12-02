@@ -4,10 +4,10 @@ Frame   = kind (1 byte) + length (4 bytes, big-endian) + payload
 kind    = b"J" JSON control message (UTF-8 object with a "t" field)
         | b"A" audio: PCM 16-bit little-endian, mono, 16 kHz, normally 20 ms (640 bytes)
 
-Trust   = the phone pins the Mac's self-signed certificate (SHA-256 of its DER) learned at pairing.
-Pairing = the Mac shows an 8-digit code; the phone proves it knows the code *for the certificate it sees*:
+Trust   = the phone pins the computer's self-signed certificate (SHA-256 of its DER) learned at pairing.
+Pairing = the computer shows an 8-digit code; the phone proves it knows the code *for the certificate it sees*:
           proof = HMAC-SHA256(key=code, msg=cert_sha256)   (a man-in-the-middle sees a different cert,
-          so its proof can't be relayed). The Mac answers with a long random device token.
+          so its proof can't be relayed). The computer answers with a long random device token.
 """
 import asyncio
 import hashlib
@@ -16,7 +16,6 @@ import json
 import os
 import ssl
 import struct
-import subprocess
 from pathlib import Path
 
 from . import config
@@ -54,15 +53,16 @@ KEY = TLS_DIR / "key.pem"
 
 
 def ensure_cert():
-    """Self-signed P-256 certificate, created once with the system's openssl."""
+    """Self-signed P-256 certificate, created once (in pure Python: no openssl needed on any OS)."""
     if CERT.exists() and KEY.exists():
         return
+    from . import ecc
     TLS_DIR.mkdir(parents=True, exist_ok=True)
     os.chmod(TLS_DIR, 0o700)
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
-                    "-nodes", "-days", "3650", "-subj", "/CN=claude-line", "-keyout", str(KEY), "-out", str(CERT)],
-                   check=True, capture_output=True)
+    cert, key = ecc.self_signed("agentline")
+    KEY.write_text(key)
     os.chmod(KEY, 0o600)
+    CERT.write_text(cert)
 
 
 def fingerprint():
@@ -71,7 +71,7 @@ def fingerprint():
 
 
 def safety_words(fp=None):
-    """Short human-checkable form of the fingerprint, shown on both the Mac and the phone."""
+    """Short human-checkable form of the fingerprint, shown on both the computer and the phone."""
     h = (fp or fingerprint()).hex().upper()
     return " ".join(h[i:i + 4] for i in range(0, 16, 4))
 
@@ -92,8 +92,20 @@ def token_hash(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-# ---------- local API (unix socket, JSON lines) ----------
+# ---------- local API (JSON lines) ----------
+# macOS/Linux: a unix socket only you can open. Windows: 127.0.0.1 on a random port, and every request carries a
+# token from ~/.agentline/api.json (readable only by your user account).
 SOCK = config.HOME / "daemon.sock"
+API_FILE = config.HOME / "api.json"
+
+
+def api_over_tcp():
+    return os.name == "nt" or os.environ.get("AGENTLINE_API") == "tcp"
+
+
+def api_ready():
+    """True once the daemon's API is reachable (the socket or api.json exists)."""
+    return (API_FILE if api_over_tcp() else SOCK).exists()
 
 
 class ApiClient:
@@ -101,15 +113,24 @@ class ApiClient:
 
     def __init__(self, timeout=None):
         import socket
-        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.s.settimeout(timeout)
+        self.token = None
         try:
-            self.s.connect(str(SOCK))
-        except OSError as e:
+            if api_over_tcp():
+                ep = json.loads(API_FILE.read_text())
+                self.token = ep["token"]
+                self.s = socket.create_connection(("127.0.0.1", int(ep["port"])), timeout=5)
+            else:
+                self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.s.settimeout(5)
+                self.s.connect(str(SOCK))
+            self.s.settimeout(timeout)
+        except (OSError, ValueError, KeyError) as e:
             raise ConnectionError("The phone line daemon isn't running (agentline install / agentline daemon).") from e
         self.f = self.s.makefile("rwb")
 
     def request(self, op, **kw):
+        if self.token:
+            kw["token"] = self.token
         self.f.write(json.dumps({"op": op, **kw}).encode() + b"\n")
         self.f.flush()
         line = self.f.readline()

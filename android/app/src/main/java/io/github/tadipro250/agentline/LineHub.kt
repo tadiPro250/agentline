@@ -26,7 +26,8 @@ data class CallLog(
 )
 data class Note(val id: String, val title: String, val body: String, val source: String, val at: Long)
 data class VoiceOption(val name: String, val locale: String, val quality: String)
-data class VoiceInfo(val current: String = "", val auto: Boolean = true, val options: List<VoiceOption> = emptyList())
+data class VoiceInfo(val current: String = "", val auto: Boolean = true, val options: List<VoiceOption> = emptyList(),
+                     val hint: String = "")      // the computer's own tip for a more natural voice
 data class ServerState(
     val away: Boolean = false, val mac: String = "", val tasks: List<TaskItem> = emptyList(),
     val prs: PrInfo = PrInfo(), val calls: List<CallLog> = emptyList(), val notes: List<Note> = emptyList(),
@@ -49,7 +50,7 @@ object LineHub {
     val call = MutableStateFlow(CallUi())
     val level = MutableStateFlow(0f)            // live audio level for the call orb
     val via = MutableStateFlow<String?>(null)   // "wifi" (direct), "tailnet" (Tailscale) or "relay"
-    val agent = MutableStateFlow("Assistant")  // the agent's name as the Mac reports it ("Claude", "Codex"…)
+    val agent = MutableStateFlow("Assistant")  // the agent's name as the computer reports it ("Claude", "Codex"…)
 
     /** Who's on the line: the agent that placed this call, else the one that answers on the Mac. */
     fun caller(c: CallUi = call.value) = c.caller.ifBlank { agent.value }
@@ -88,6 +89,7 @@ object LineHub {
         val voice = if (v == null) VoiceInfo() else VoiceInfo(
             v.optString("current").takeIf { it != "null" } ?: "", v.optBoolean("auto", true),
             v.optJSONArray("options").map { VoiceOption(it.optString("name"), it.optString("locale"), it.optString("quality")) },
+            v.optString("hint").takeIf { it != "null" } ?: "",
         )
         return ServerState(m.optBoolean("away"), m.optString("mac"), tasks, prs, calls, notes, voice,
             m.optBoolean("assistant", true), loaded = true)

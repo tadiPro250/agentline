@@ -32,6 +32,8 @@ class FakePhone:
         self.samples = []
         self.sample_msgs = []
         self.writer = None
+        self.platform = None                      # "ios" to act as the iPhone app
+        self.push = None                          # the iPhone's VoIP push info {"token", "topic", "env"}
 
     def _ctx(self):
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -58,7 +60,8 @@ class FakePhone:
     async def pair(self, code, wrong=False):
         reader, writer, fp = await self._open()
         proof = proto.pair_proof(code if not wrong else "00000000", fp)
-        writer.write(proto.encode("J", {"t": "pair", "proof": proof, "device": "Fake Phone", "id": self.id}))
+        writer.write(proto.encode("J", {"t": "pair", "proof": proof, "device": "Fake Phone", "id": self.id,
+                                        **({"platform": self.platform} if self.platform else {})}))
         await writer.drain()
         _, msg = await proto.read_frame(reader)
         writer.close()
@@ -71,7 +74,8 @@ class FakePhone:
         if self.fp and fp != self.fp:
             raise RuntimeError("certificate changed: refusing to talk")
         self.writer = writer
-        writer.write(proto.encode("J", {"t": "hello", "id": self.id, "token": token or self.token}))
+        extra = {k: v for k, v in (("platform", self.platform), ("push", self.push)) if v}
+        writer.write(proto.encode("J", {"t": "hello", "id": self.id, "token": token or self.token, **extra}))
         await writer.drain()
         self.task = asyncio.create_task(self._loop(reader))
         self.mic_task = asyncio.create_task(self._mic())

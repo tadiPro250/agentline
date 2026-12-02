@@ -1,13 +1,13 @@
-"""New releases reach everyone: the Mac checks GitHub Releases, and the phone app updates over the private line.
+"""New releases reach everyone: the computer checks GitHub Releases, and the phone app updates over the private line.
 
 Twice a day the daemon asks GitHub for the latest release of AgentLine (one HTTPS request; nothing about you is
-sent). If the release has a newer phone app, the Mac downloads it, checks its SHA-256 against the release's
+sent). If the release has a newer phone app, the computer downloads it, checks its SHA-256 against the release's
 agentline.json, and offers it to the phone the same way it offers your own builds: the app shows an update
-card, downloads the APK over the line, and Android asks you to confirm. If the Mac's own code is older than the
-release, your phone gets a one-time notice: run `agentline update` on the Mac.
+card, downloads the APK over the line, and Android asks you to confirm. If the computer's own code is older than the
+release, your phone gets a one-time notice: run `agentline update` on the computer.
 
 Built the app yourself? Then your own builds win (a release APK is signed with a different key and Android
-would refuse it as an update): `git pull`, rebuild, and the Mac offers it.
+would refuse it as an update): `git pull`, rebuild, and the computer offers it.
 """
 import hashlib
 import json
@@ -65,7 +65,7 @@ def check(cfg):
 
 
 def downloaded():
-    """(versionCode, versionName) of the release APK on this Mac, or None."""
+    """(versionCode, versionName) of the release APK on this computer, or None."""
     try:
         m = json.loads(META.read_text())
         return (int(m["versionCode"]), m.get("versionName", "")) if APK.exists() else None
@@ -102,7 +102,7 @@ def run(cfg):
 
 
 def should_notify_mac(info):
-    """True once per release that is newer than this Mac's code."""
+    """True once per release that is newer than this computer's code."""
     if not info.get("mac_outdated"):
         return False
     s = state()

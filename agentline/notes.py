@@ -1,6 +1,6 @@
 """Results Claude saves for you: look-ups, summaries, lists. They show up in the app's Saved tab.
 
-Each note is also written as a Markdown file in ~/.agentline/notes/, so you can open it on the Mac.
+Each note is also written as a Markdown file in ~/.agentline/notes/, so you can open it on the computer.
 """
 import re
 import secrets

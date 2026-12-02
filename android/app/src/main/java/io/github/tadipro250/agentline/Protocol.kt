@@ -56,7 +56,7 @@ object Protocol {
             val fp = sha256(chain[0].encoded)
             seen = fp
             if (expected != null && !MessageDigest.isEqual(fp, expected)) {
-                throw CertificateException("The Mac's certificate changed. Pair again if you reinstalled it.")
+                throw CertificateException("The computer's certificate changed. Pair again if you reinstalled it.")
             }
         }
         override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) =
@@ -81,7 +81,7 @@ object Protocol {
         var n = 0
         while (n < 3) {
             val r = input.read(ok, n, 3 - n)
-            if (r < 0) { raw.close(); throw java.io.IOException("Mac isn't connected to the relay") }
+            if (r < 0) { raw.close(); throw java.io.IOException("Computer isn't connected to the relay") }
             n += r
         }
         if (String(ok) != "OK\n") { raw.close(); throw java.io.IOException("relay refused") }
