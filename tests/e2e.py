@@ -14,6 +14,9 @@ import tempfile
 import time
 from pathlib import Path
 
+if hasattr(sys.stdout, "reconfigure"):        # Windows consoles default to a legacy code page
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 ROOT = Path(__file__).resolve().parent.parent
 TMP = Path(tempfile.mkdtemp(prefix="agentline-e2e-"))
 os.environ["AGENTLINE_HOME"] = str(TMP)
@@ -37,6 +40,18 @@ BIN = ROOT / "bin" / "agentline"
 MODELS = Path(os.environ.get("AGENTLINE_MODELS", Path.home() / ".agentline" / "models"))
 RESULTS = {}
 VOICE = "Rishi" if sys.platform == "darwin" else None      # the test caller's voice; elsewhere the default
+
+
+def _test_voice():
+    """A voice to pick in the settings test: Samantha on macOS, else the second installed one (not the default)."""
+    audio.configure(config.load())
+    names = [v["name"] for v in audio.voices()]
+    if "Samantha" in names:
+        return "Samantha"
+    return names[1] if len(names) > 1 else (names[0] if names else "none")
+
+
+TEST_VOICE = _test_voice()
 
 
 def check(name, ok, detail=""):
@@ -326,17 +341,17 @@ def scenario_hook_detection():
 async def scenario_settings(ph):
     print("\n[7] Settings from the app")
     ph.states.clear()
-    await ph.send({"t": "set_voice", "voice": "Samantha"})
+    await ph.send({"t": "set_voice", "voice": TEST_VOICE})
     await ph.send({"t": "set_prs", "on": False})
     note = json.loads(config.NOTES_FILE.read_text())[-1]
     await ph.send({"t": "delete_note", "id": note["id"]})
     await asyncio.sleep(1.5)
     saved = json.loads(config.CONFIG_FILE.read_text())
-    check("voice and PR choices saved to config", saved.get("voice") == "Samantha"
+    check("voice and PR choices saved to config", saved.get("voice") == TEST_VOICE
           and saved["prs"]["enabled"] is False and saved["prs"].get("batch_min") == 10)
     st = ph.states[-1] if ph.states else {}
-    check("state reports the chosen voice and the options", st.get("voice", {}).get("current") == "Samantha"
-          and any(v["name"] == "Samantha" for v in st.get("voice", {}).get("options", [])))
+    check("state reports the chosen voice and the options", st.get("voice", {}).get("current") == TEST_VOICE
+          and any(v["name"] == TEST_VOICE for v in st.get("voice", {}).get("options", [])))
     check("deleted note is gone (and its file)", all(n["id"] != note["id"] for n in st.get("notes", []))
           and not Path(note["file"]).exists())
     await ph.send({"t": "set_voice", "voice": None})
@@ -344,18 +359,18 @@ async def scenario_settings(ph):
 
     ph.samples.clear()
     ph.sample_msgs.clear()
-    await ph.send({"t": "voice_sample", "voice": "Samantha"})
+    await ph.send({"t": "voice_sample", "voice": TEST_VOICE})
     for _ in range(100):
         if ph.samples:
             break
         await asyncio.sleep(0.1)
     pcm = ph.samples[0] if ph.samples else b""
     check("voice preview: the app gets a playable sample in that voice",
-          ph.sample_msgs and ph.sample_msgs[0]["voice"] == "Samantha" and ph.sample_msgs[0]["ok"]
+          ph.sample_msgs and ph.sample_msgs[0]["voice"] == TEST_VOICE and ph.sample_msgs[0]["ok"]
           and 3 < len(pcm) / 32000 < 20 and "flights" in transcribe(pcm).lower(),
           f"{ph.sample_msgs} {len(pcm)} bytes")
     t0 = time.time()
-    await ph.send({"t": "voice_sample", "voice": "Samantha"})
+    await ph.send({"t": "voice_sample", "voice": TEST_VOICE})
     for _ in range(100):
         if len(ph.samples) > 1:
             break

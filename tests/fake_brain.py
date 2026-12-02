@@ -34,7 +34,7 @@ if "wiring" in last:
     reply({"say": "On it. I'll add the wiring section and call you when it's done. Anything else?",
            "action": "task", "task": "In the garden-bot project, add a wiring section to the README.",
            "task_title": "Add README wiring section", "project": "garden-bot"})
-if "downloads" in last:
+if "download" in last:
     reply({"say": "Sure, I'll tidy your Downloads folder and call you back. Anything else?", "action": "task",
            "task": "Sort the loose files in ~/Downloads into subfolders by type.", "task_title": "Tidy Downloads",
            "project": ""})
