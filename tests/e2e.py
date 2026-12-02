@@ -88,6 +88,7 @@ def tool(name, code):
 
 def setup_env():
     (TMP / "bin").mkdir()
+    os.environ["PYTHONPATH"] = str(TMP / "bin")   # the Windows .exe stand-ins import their tool_*.py from there
     tool("claude", f"""
 import json, os, subprocess, sys
 def main():
