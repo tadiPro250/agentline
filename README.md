@@ -334,4 +334,4 @@ on macOS, Windows and Linux.
 
 MIT. See [LICENSE](LICENSE).
 
-[![M8ven Score](https://m8ven.ai/badge/mcp/tadipro250-agentline-gz69uw?v=a755a02372bb5d68590c32b6d66c8375)](https://m8ven.ai/mcp/tadipro250-agentline-gz69uw?s=readme)
+[![M8ven Score](https://m8ven.ai/badge/mcp/tadipro250-agentline-gz69uw)](https://m8ven.ai/mcp/tadipro250-agentline-gz69uw?s=readme)
