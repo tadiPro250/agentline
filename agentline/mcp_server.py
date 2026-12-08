@@ -11,7 +11,7 @@ import threading
 import time
 import traceback
 
-from . import config
+from . import __version__, config
 from .line import Line, PhoneError, status as line_status
 
 PROTOCOL = "2025-06-18"
@@ -221,7 +221,7 @@ def main(argv=()):
             if method == "initialize":
                 result = {"protocolVersion": params.get("protocolVersion", PROTOCOL),
                           "capabilities": {"tools": {}},
-                          "serverInfo": {"name": "agentline", "version": "1.0.0"},
+                          "serverInfo": {"name": "agentline", "version": __version__},
                           "instructions": ("AgentLine: a private phone line to the user. Use call_user to phone them when "
                                            "you need them and they're away (away mode on) or they asked you to "
                                            "call. Use save_result to put results in their phone app.")}
