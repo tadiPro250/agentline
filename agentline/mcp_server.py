@@ -39,6 +39,14 @@ def project_name():
     return "" if cwd in (os.path.expanduser("~"), "/") else os.path.basename(cwd)
 
 
+def hints(title, read_only=False, idempotent=False, open_world=False):
+    """MCP tool annotations (spec 2025-03-26+). No AgentLine tool deletes or overwrites anything."""
+    a = {"title": title, "readOnlyHint": read_only, "openWorldHint": open_world}
+    if not read_only:
+        a.update(destructiveHint=False, idempotentHint=idempotent)
+    return a
+
+
 GATE_NOTE = ("Away mode is OFF, so the user is assumed to be at the computer: ask in the chat instead. "
              "Only set user_requested=true if the user explicitly asked to be phoned in this conversation. "
              "(They can turn on away mode in the AgentLine app or with `agentline away on`.)")
@@ -46,6 +54,7 @@ GATE_NOTE = ("Away mode is OFF, so the user is assumed to be at the computer: as
 TOOLS = [
     {
         "name": "call_user",
+        "annotations": hints("Phone the user", open_world=True),
         "description": (
             "Ring the user's phone (a private, on-device line: nothing leaves their network) and speak a message. "
             "Use when you are blocked on a decision only they can make, need approval, or have urgent news, AND "
@@ -68,6 +77,7 @@ TOOLS = [
     },
     {
         "name": "phone_say",
+        "annotations": hints("Say something on the open call", open_world=True),
         "description": "On an open call: say something and (by default) wait for the reply transcript.",
         "inputSchema": {
             "type": "object",
@@ -80,6 +90,7 @@ TOOLS = [
     },
     {
         "name": "phone_hang_up",
+        "annotations": hints("Hang up the call", idempotent=True, open_world=True),
         "description": "End the open call, optionally with a short goodbye. Always hang up when the conversation is done.",
         "inputSchema": {
             "type": "object",
@@ -88,6 +99,7 @@ TOOLS = [
     },
     {
         "name": "save_result",
+        "annotations": hints("Save a result to the phone app"),
         "description": (
             "Save something the user will want to read later (findings, a list, a summary, a draft) to their phone: it "
             "appears in the AgentLine app's Saved tab and as a Markdown file on the computer. Use it for results of jobs "
@@ -103,6 +115,7 @@ TOOLS = [
     },
     {
         "name": "phone_status",
+        "annotations": hints("Phone line status", read_only=True),
         "description": "Is away mode on, is the user's phone reachable, and is a call open?",
         "inputSchema": {"type": "object", "properties": {}},
     },
